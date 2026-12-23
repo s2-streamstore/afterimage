@@ -18,7 +18,7 @@ Usage: ./demo [--room NAME] [--blank | --seed] [--single | --two | --seat 1|2]
   --port       Set the loopback port. Default is 8707.
   --root       Set the local data directory.
   --snapshot   Render a native frame from S2 to a PNG, then exit.
-  --test       Run model, native input, and multiplayer tests on local Lite.
+  --test       Test the native app and multiplayer, including a local Lite restart.
 USAGE
 }
 
@@ -28,6 +28,7 @@ unset cloud_token
 cloud_token=${S2_ACCESS_TOKEN-}
 unset S2_ACCESS_TOKEN S2_ACCOUNT_ENDPOINT S2_BASIN_ENDPOINT AFTERIMAGE_TEST_PORT
 unset AFTERIMAGE_SCREENSHOT AFTERIMAGE_CLOUD AFTERIMAGE_BASIN AFTERIMAGE_SEED
+unset AFTERIMAGE_TEST_PHASE
 room=main
 port=8707
 root="$HOME/Library/Application Support/Afterimage/lite"
@@ -90,6 +91,14 @@ lite=
 first=
 second=
 lock=
+scratch=
+stop_lite() {
+    if [[ -n $lite ]]; then
+        kill -INT "$lite" 2>/dev/null || true
+        wait "$lite" 2>/dev/null || true
+        lite=
+    fi
+}
 # Called by the EXIT trap, including on Ctrl-C.
 # shellcheck disable=SC2329
 stop_all() {
@@ -97,24 +106,16 @@ stop_all() {
     for pid in "$first" "$second"; do
         if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
     done
-    if [[ -n $lite ]]; then
-        kill -INT "$lite" 2>/dev/null || true
-        wait "$lite" 2>/dev/null || true
-    fi
+    stop_lite
     if [[ -n $lock ]]; then rm -f "$lock/owner"; rmdir "$lock" || true; fi
+    if [[ -n $scratch ]]; then rm -rf -- "$scratch"; fi
 }
 trap stop_all EXIT
 trap 'exit 130' INT TERM HUP
-if [[ $mode == local ]]; then
+start_lite() {
     if curl -s --noproxy '*' --max-time 1 -o /dev/null "http://127.0.0.1:$port/v1/basins"; then
         die "port $port is already serving HTTP. Use --join for an existing Lite or choose another --port."
     fi
-    mkdir -p "$root"
-    if ! mkdir "$root/.afterimage-lock" 2>/dev/null; then
-        die "data directory in use. Use --join or another --root. See README.md for stale locks."
-    fi
-    lock="$root/.afterimage-lock"
-    printf '%s\n' "$$" > "$lock/owner"
     log="build/lite-$port.log"
     env -i "HOME=$HOME" "PATH=$PATH" "TMPDIR=${TMPDIR:-/tmp}" s2 lite \
         --bind-address 127.0.0.1 --port "$port" --no-cors --no-dashboard \
@@ -133,10 +134,32 @@ if [[ $mode == local ]]; then
     done
     [[ $ready == 1 ]] || { tail -12 "$log" >&2; die "Lite could not start. Check --port and --root."; }
     printf 'S2 Lite on 127.0.0.1:%s • %s\n' "$port" "$root"
+}
+if [[ $mode == local ]]; then
+    mkdir -p "$root"
+    if [[ $action == test ]]; then
+        scratch=$(mktemp -d "$root/.afterimage-test.XXXXXXXX")
+        root=$scratch
+    fi
+    if ! mkdir "$root/.afterimage-lock" 2>/dev/null; then
+        die "data directory in use. Use --join or another --root. See README.md for stale locks."
+    fi
+    lock="$root/.afterimage-lock"
+    printf '%s\n' "$$" > "$lock/owner"
+    start_lite
 fi
 export AFTERIMAGE_PORT=$port AFTERIMAGE_ROOM=$room AFTERIMAGE_SEED=$seed AFTERIMAGE_BASIN=$basin
 if [[ $action == test ]]; then
-    AFTERIMAGE_TEST_PORT=$port BLOOD_NO_VERDICT_CACHE=1 blood test --show-output
+    export AFTERIMAGE_TEST_PORT=$port BLOOD_NO_VERDICT_CACHE=1
+    if [[ $mode == local ]]; then
+        AFTERIMAGE_TEST_PHASE=record blood test --show-output
+        stop_lite
+        start_lite
+        AFTERIMAGE_TEST_PHASE=recover blood test -k 'two independent clients' --show-output
+    else
+        # A joined server belongs to its caller. Leave it running.
+        blood test --show-output
+    fi
     exit
 fi
 if [[ $action == shot ]]; then

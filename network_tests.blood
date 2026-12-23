@@ -93,23 +93,71 @@ priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.s
     }
 }
 
+// The recovery process has no input from the original clients. Use read-only
+// operations so a missing or empty stream cannot be repaired by seeding it.
+priv fn rebuild(basin: s2.S2Basin, room: str) -> Board
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup }
+    fails { s2.errors.S2Error }
+{
+    let stream = basin.stream("$PREFIX$room")?
+    defer s2.S2Stream.release(move stream)
+    let tail = stream.check_tail()?.seq_num
+    check(tail > 0, "empty room after Lite restart")?
+    let board = Board.new(tail)
+    let reader = stream.read_session(s2.read_session.Query.from_seq_num(0))?
+    defer s2.LiveReadSession.release(move reader)
+    while reader.next_batch(.UntilCaughtUp)? is .Some(batch) { board.ingest(batch, 999, 1) }
+    check(board.next == tail && board.ignored == 0 && board.cursors.is_empty(), "incomplete history or stale ghost")?
+    move board
+}
+
+priv fn recover(config: Options)
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup, std.sys.Stdio }
+    fails { s2.errors.S2Error }
+{
+    let client = connect(config)?
+    defer s2.S2Client.release(move client)
+    let basin = client.basin(config.basin)?
+    defer s2.S2Basin.release(move basin)
+    let rooms = discover(basin)?
+    check(rooms.len() == 2 && rooms[0].starts_with("cut-") && rooms[1] == "main", "source or branch missing")?
+    let branch = rebuild(basin, rooms[0])?
+    let seed = opening().len()
+    check(branch.parent is .Some(p) && p.position == seed + 1 && p.room == config.room, "branch lost its origin")?
+    check(branch.next == 2 && branch.visible() == blank(), "branch edit lost")?
+    let source = rebuild(basin, config.room)?
+    check(source.history.frames.len() == seed + 22, "lost strokes after restart")?
+    check(source.history.at(seed + 1) == branch.history.at(0), "branch differs from the original checkpoint")?
+    let pixels = source.visible()
+    check(pixels[5] == 2 && pixels[6] == 3 && pixels[20 * COLS + 90] == 4 && pixels[22 * COLS + 18] == 1,
+        "missing native input after restart")?
+    std.sys.Stdio.eprintln("Afterimage recovered both drawings and the isolated fork after a full Lite restart")
+}
+
 test "two independent clients share live strokes and reopen an isolated historical fork on Lite" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ui.WindowHost } {
         let configured = std.sys.Env.var("AFTERIMAGE_TEST_PORT")
         let ran = false
         if configured is .Some(value) {
             let port = std.num.parse_u64(value)?
-            let suffix = s2.transport.request_token()?
+            let phase = std.sys.Env.var("AFTERIMAGE_TEST_PHASE") ?? ""
+            let suffix = if phase.is_empty() { s2.transport.request_token()? } else { "restart" }
             let config = Options { basin: "ai-test-$suffix", room: "main", seat: 1, cloud: false, seed: true, port }
             defer {
                 provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
-                    if (try connect(config)).ok() is .Some(client) {
+                    if phase.is_empty() && (try connect(config)).ok() is .Some(client) {
                         defer s2.S2Client.release(move client)
                         client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) }
                     }
                 }
             }
-            two_clients(config) catch { e => { std.sys.Stdio.eprintln(e.message()); fail e } }
+            if phase == "recover" {
+                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    recover(config) catch { e => { std.sys.Stdio.eprintln(e.message()); fail e } }
+                }
+            } else {
+                two_clients(config) catch { e => { std.sys.Stdio.eprintln(e.message()); fail e } }
+            }
             ran = true
         }
         assert ran == configured.is_some()
