@@ -85,6 +85,10 @@ blood lint
 ./demo --test
 ```
 
-The suite opens two independent clients on a temporary local basin, races initial seeding, writes from both sides, forks a historical checkpoint, and rejoins both streams. It also injects pointer events into two native offscreen windows and compares their reconstructed pixels. `AFTERIMAGE_CAPTURE_DIR="$PWD/docs" ./demo --test` regenerates the screenshots above. Run `blood test` for the offline tests alone.
+The suite opens two independent clients, races initial seeding, writes from both sides, forks a historical checkpoint, and rejoins both streams. It injects pointer events into two native offscreen windows and compares their reconstructed pixels.
+
+By default the test starts Lite in a temporary subdirectory of the data directory. It stops both clients and Lite, starts Lite again, and opens both streams with a fresh read-only test client. It checks the original strokes, the complete fork checkpoint, its parent position, and an independent edit. The launcher removes the temporary directory on exit.
+
+`./demo --join --test` leaves an existing Lite process running and skips the restart. `AFTERIMAGE_CAPTURE_DIR="$PWD/docs" ./demo --test` regenerates the screenshots above. Run `blood test` for the offline tests alone.
 
 [MIT license](LICENSE)
