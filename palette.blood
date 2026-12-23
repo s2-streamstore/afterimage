@@ -1,0 +1,83 @@
+namespace afterimage
+
+priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
+
+// Indices 1–8 are the live ink tray. The rest are "First light" colors and
+// must retain their ordering so v1 snapshots always reproduce the same image.
+priv fn tint(ink: u8) -> ui.Color {
+    let value: u32 = match ink {
+        0 => 0x090e1b,
+        1 => 0x50ffdb,
+        2 => 0x43baff,
+        3 => 0xaa88ff,
+        4 => 0xff5cb6,
+        5 => 0xff455f,
+        6 => 0xffbe57,
+        7 => 0xfff5e7,
+        8 => 0xb6fb64,
+        9 => 0x0a0e28,
+        10 => 0x10143a,
+        11 => 0x161849,
+        12 => 0x232064,
+        13 => 0x393093,
+        14 => 0x6546ba,
+        15 => 0xc764dc,
+        16 => 0x1c174d,
+        17 => 0x2d195e,
+        18 => 0x4d1b70,
+        19 => 0x71206e,
+        20 => 0xa52d70,
+        21 => 0x7161ea,
+        22 => 0x402b81,
+        23 => 0x292269,
+        24 => 0x181946,
+        25 => 0x070d25,
+        26 => 0x343298,
+        27 => 0x21226b,
+        28 => 0x121744,
+        29 => 0x792c98,
+        30 => 0x452177,
+        31 => 0x9e1b6d,
+        32 => 0xaa0b46,
+        33 => 0xb70853,
+        34 => 0xff2349,
+        35 => 0xf20945,
+        36 => 0xda054e,
+        37 => 0xd6327a,
+        38 => 0xff3975,
+        39 => 0xff857d,
+        40 => 0xffdab2,
+        41 => 0x592594,
+        42 => 0x204aa6,
+        43 => 0x24dbff,
+        44 => 0x8330d3,
+        45 => 0x075482,
+        46 => 0x0071a1,
+        _ => 0x7ffaff,
+    }
+    rgb(value)
+}
+
+priv fn rect(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, color: ui.Color, radius: f32 = 0.0) {
+    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect { x, y, w, h }, fill: color, radius })
+}
+
+priv fn pixels(mut v: ui.View<Msg>, cells: [u8], scale: f32) {
+    // Coalesce runs, snapping both edges independently to avoid seams.
+    let y: u64 = 0
+    while y < ROWS {
+        let top = (y.to_f32() * scale).round()
+        let bottom = ((y + 1).to_f32() * scale).round()
+        let x: u64 = 0
+        while x < COLS {
+            let start = x
+            let color = cells[y * COLS + x]
+            x += 1
+            while x < COLS && cells[y * COLS + x] == color { x += 1 }
+            let left = (start.to_f32() * scale).round()
+            let right = (x.to_f32() * scale).round()
+            rect(mut v, left, top, right - left, bottom - top, tint(color))
+        }
+        y += 1
+    }
+}

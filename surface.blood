@@ -1,0 +1,148 @@
+namespace afterimage
+
+priv fn ghost(mut v: ui.View<Msg>, c: Cursor, scale: f32, now: u64) {
+    let x = (c.cell.x.to_f32() + 0.5) * scale
+    let y = (c.cell.y.to_f32() + 0.5) * scale
+    let dt = std.num.max(now, c.seen) - c.seen
+    let opacity = std.num.clamp((2400.0 - dt.to_f32()) / 600.0, 0.0, 1.0)
+    let color = if c.ink == 0 { primary() } else { tint(c.ink) }
+    let shade = rgb(0x080914).scale_alpha(opacity)
+    let light = color.scale_alpha(opacity)
+    // Paint a small pixel cursor and keep its name tag inside the canvas.
+    let flip = x + 66.0 > COLS.to_f32() * scale
+    let above = y + 38.0 > ROWS.to_f32() * scale
+    let widths: Vec<f32> = [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 6.0, 4.0]
+    for outline in [true, false] {
+        let i: u64 = 0
+        while i < widths.len() {
+            let w = widths[i]
+            let left = if flip { x - w } else { x }
+            let top = if above { y - 2.0 * (i + 1).to_f32() } else { y + 2.0 * i.to_f32() }
+            if outline { rect(mut v, left - 1.0, top - 1.0, w + 2.0, 4.0, shade) }
+            else { rect(mut v, left, top, w, 2.0, light) }
+            i += 1
+        }
+    }
+    let lx = if flip { x - 56.0 } else { x + 7.0 }
+    let ly = if above { y - 36.0 } else { y + 16.0 }
+    rect(mut v, lx, ly, 48.0, 19.0, light, 5.0)
+    paint_label(mut v, lx, ly, 48.0, 19.0, actor_name(c.actor), shade, 11.0, 1)
+}
+
+priv fn preview(mut v: ui.View<Msg>, s: Studio, scale: f32) {
+    let .Some(cell) = s.hover else { return }
+    let x = cell.x.to_f32() * scale
+    let y = cell.y.to_f32() * scale
+    let r = s.radius.to_f32() * scale
+    let color = if s.color() == 0 { primary() } else { tint(s.ink) }
+    let _ = v.paint_rect(ui.PaintRect {
+        at: .{ x: x - r, y: y - r, w: scale + r * 2.0, h: scale + r * 2.0 },
+        fill: color.scale_alpha(0.4), border_w: 1.0, border_color: primary(),
+    })
+}
+
+priv fn paint_board(mut v: ui.View<Msg>, s: Studio, width: f32, height: f32, scale: f32) {
+    let board = s.board.visible()
+    pixels(mut v, board, scale)
+    // Use faint registration dots only on empty cells at four-cell intervals.
+    let y: u64 = 2
+    while y < ROWS {
+        let x: u64 = 2
+        while x < COLS {
+            if board[y * COLS + x] == 0 {
+                rect(mut v, x.to_f32() * scale, y.to_f32() * scale, 1.5, 1.5, rgb(0x273048), 0.75)
+            }
+            x += 4
+        }
+        y += 4
+    }
+    if s.board.mode is .Live {
+        for c in s.board.cursors { ghost(mut v, c, scale, s.now) }
+        if s.writable() { preview(mut v, s, scale) }
+    } else {
+        let status = if s.board.mode is .Playing { "REPLAY  ${s.speed}×" } else { "PAUSED" }
+        rect(mut v, 11.0, 11.0, 112.0, 24.0, rgb(0x0b0c19).scale_alpha(0.91), 6.0)
+        paint_label(mut v, 11.0, 11.0, 112.0, 24.0, status, lavender(), 11.0, 2)
+    }
+    if s.board.parent is .Some(origin) {
+        let source = "from /${short_name(origin.room)}  #${origin.position}"
+        let w = 18.0 + source.len().to_f32() * 6.8
+        rect(mut v, width - w - 10.0, height - 33.0, w, 23.0, rgb(0x0a0f1e).scale_alpha(0.92), 6.0)
+        paint_label(mut v, width - w - 10.0, height - 33.0, w, 23.0, source, primary(), 10.5, 2)
+    }
+    if !s.ready() || s.browse {
+        rect(mut v, 0.0, 0.0, width, height, rgb(0x040612).scale_alpha(0.72))
+    }
+    if !s.ready() && s.offline.is_empty() {
+        let status = if s.switching { "Joining /${short_name(s.room)}…" } else { "Restoring ${s.board.next} / ${s.board.initial_tail}" }
+        paint_label(mut v, 0.0, height * 0.5 - 15.0, width, 30.0, status, primary(), 15.0, 1)
+    }
+}
+
+priv fn pointer_event(e: ui.InputEvent, phase: Phase, erase: bool) -> ui.Reply<Msg> {
+    if e.rect.w <= 0.0 || e.rect.h <= 0.0 || e.x < 0.0 || e.y < 0.0 || e.x >= e.rect.w || e.y >= e.rect.h {
+        return .Send(.Leave)
+    }
+    let x = std.num.min(COLS - 1, (e.x * COLS.to_f32() / e.rect.w).to_u64())
+    let y = std.num.min(ROWS - 1, (e.y * ROWS.to_f32() / e.rect.h).to_u64())
+    .Send(.Pointer { phase, cell: Cell { x: x.to_u8(), y: y.to_u8() }, erase })
+}
+
+priv fn chooser(mut v: ui.View<Msg>, s: Studio) {
+    let style = v.style(ui.Style { bg: .Some(panel()), border_w: 1.0, border: .Some(rgb(0x383c56)), radius: 14.0 })
+    v.col("chooser", ui.Box { style, w: px(346.0), h: px(280.0), pad: ui.Insets.all(16.0), gap: 5.0 }) { mut v =>
+        v.row("title", ui.Box { align: .Center, h: px(32.0) }) { mut v =>
+            label(mut v, "rooms", "Rooms & branches", 16.0, primary(), 1)
+            v.spacer("gap", .Fill, .Fill)
+            button(mut v, "dismiss", "Close", .Dismiss, 56.0, muted(), panel())
+        }
+        if s.listing || s.listing_failed || s.rooms.is_empty() {
+            let text = if s.listing { "Checking S2…" } else if s.listing_failed { "Could not list streams" } else { "No rooms found" }
+            label(mut v, "empty", text, 14.0, muted())
+        } else {
+            let i = s.page * 5
+            while i < s.rooms.len() && i < (s.page + 1) * 5 {
+                let active = s.rooms[i] == s.room
+                let text = if active { "●  /${s.rooms[i]}" } else { "/${s.rooms[i]}" }
+                button(mut v, "join-$i", text, .Select(i), 314.0, if active { accent() } else { primary() }, rgb(0x232839))
+                i += 1
+            }
+        }
+        v.spacer("gap", .Fill, .Fill)
+        if s.rooms.len() > 5 {
+            v.row("pager", ui.Box { gap: 8.0, align: .Center, h: px(30.0) }) { mut v =>
+                button(mut v, "prev", "Previous", .Page(-1), 70.0, muted(), panel())
+                label(mut v, "index", "${s.page + 1} / ${(s.rooms.len() + 4) / 5}", 12.0, muted(), 2, .Center, .Fill)
+                button(mut v, "next", "Next", .Page(1), 70.0, muted(), panel())
+            }
+        }
+    }
+}
+
+priv fn surface(mut v: ui.View<Msg>, s: Studio, width: f32, height: f32, scale: f32) {
+    let clip = v.style(ui.Style { radius: 8.0, clip_children: true, bg: .Some(tint(0)) })
+    v.stack("canvas", ui.Box { style: clip, h: px(height), align: .Center, justify: .Center }) { mut v =>
+        paint_board(mut v, s, width, height, scale)
+        if s.browse {
+            v.col("modal", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v => chooser(mut v, s) }
+        }
+        else if !s.offline.is_empty() {
+            v.col("offline", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
+                label(mut v, "error", "Disconnected  /  ${s.offline}", 14.0, primary(), 1)
+                button(mut v, "retry", "Reconnect", .Retry, 112.0, accent(), panel())
+            }
+        }
+    }
+    if !s.browse && s.ready() {
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Right, .. } => pointer_event(e, .Down, true),
+                .Down { button: .Left, .. } => pointer_event(e, .Down, false),
+                .Move => pointer_event(e, .Drag, false),
+                .Up { .. } => pointer_event(e, .Up, false),
+                .Leave | .Cancel => .Send(Msg.Leave),
+                _ => .Pass,
+            }
+        }
+    }
+}

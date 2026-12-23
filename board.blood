@@ -1,0 +1,167 @@
+namespace afterimage
+
+@derive(Copy, Eq)
+priv enum Mode { Live, Paused, Playing }
+
+@derive(Copy)
+priv struct Cursor {
+    actor: u64,
+    cell: Cell,
+    ink: u8,
+    seen: u64,
+}
+
+pub struct Board {
+    history: Timeline,
+    parent: Option<Origin> = .None,
+    next: u64 = 0,
+    tail: u64 = 0,
+    initial_tail: u64 = 0,
+    ignored: u64 = 0,
+    mode: Mode = .Live,
+    count: u64 = 0,
+    play_ms: u64 = 0,
+    replay: Vec<u8> = [],
+    pending: Vec<Stroke> = [],
+    cursors: Vec<Cursor> = [],
+}
+
+pub fn Board.new(tail: u64 = 0) -> Board {
+    Board { history: Timeline.new(blank()), initial_tail: tail, tail }
+}
+
+pub fn Board.live(mut b: Board) {
+    b.mode = .Live
+    b.count = b.history.frames.len()
+    b.play_ms = b.history.time_ms(b.count)
+    b.replay.clear()
+}
+
+pub fn Board.seek(mut b: Board, count: u64) {
+    b.mode = .Paused
+    b.count = std.num.min(count, b.history.frames.len())
+    b.play_ms = b.history.time_ms(b.count)
+    b.replay = b.history.at(b.count)
+}
+
+pub fn Board.toggle(mut b: Board) {
+    if b.history.frames.is_empty() { return }
+    if b.mode is .Playing {
+        b.mode = .Paused
+    } else {
+        if b.count == b.history.frames.len() { b.seek(0) }
+        b.mode = .Playing
+    }
+}
+
+pub fn Board.step(mut b: Board, elapsed_ms: u64, speed: u64) {
+    if !(b.mode is .Playing) { return }
+    b.play_ms += std.num.min(elapsed_ms, 250) * speed
+    let end = b.history.count_at(b.play_ms)
+    if end == b.history.frames.len() { b.live(); return }
+    while b.count < end {
+        apply(mut b.replay, b.history.frames[b.count].mark)
+        b.count += 1
+    }
+}
+
+pub fn Board.position(b: Board) -> u64 {
+    if b.mode is .Live { b.next } else { b.history.position(b.count) }
+}
+
+pub fn Board.lag(b: Board) -> u64 {
+    let position = b.position()
+    std.num.max(position, b.tail) - position
+}
+
+pub fn Board.visible(b: Board) -> Vec<u8> {
+    if !(b.mode is .Live) { return b.replay.clone() }
+    let result = b.history.pixels.clone()
+    for stroke in b.pending {
+        if stroke.action is .Draw(mark) { apply(mut result, mark) }
+    }
+    move result
+}
+
+priv fn Board.pointer(mut b: Board, actor: u64, cell: Cell, ink: u8, now: u64) {
+    let i: u64 = 0
+    while i < b.cursors.len() {
+        if b.cursors[i].actor == actor { let _ = b.cursors.remove(i) ?? return; break }
+        i += 1
+    }
+    if b.cursors.len() >= 16 { b.cursors.drop_front(1) }
+    b.cursors.push(Cursor { actor, cell, ink, seen: now })
+}
+
+pub fn Board.ingest(mut b: Board, batch: s2.proto.ReadBatch, actor: u64, now: u64) {
+    if batch.tail is .Some(tail) { b.tail = std.num.max(b.tail, tail.seq_num) }
+    for record in batch.records {
+        let pos = record.position
+        b.next = pos.seq_num + 1
+        b.tail = std.num.max(b.tail, b.next)
+        let parsed = decode(record.body)
+        match move parsed {
+            .Some(.Snapshot { parent, pixels }) => {
+                if pos.seq_num == 0 {
+                    b.parent = .Some(move parent)
+                    b.history = Timeline.new(move pixels, 1)
+                } else { b.ignored += 1 }
+            },
+            .Some(.Event(event)) => {
+                if event.actor == actor {
+                    // The echo is authoritative. Replay pending marks on top of
+                    // the sequenced image until each local mark comes back.
+                    while !b.pending.is_empty() && b.pending[0].id <= event.id { b.pending.drop_front(1) }
+                }
+                let remote = event.actor != actor && event.actor != 0 && pos.seq_num >= b.initial_tail
+                match event.action {
+                    .Draw(mark) => {
+                        b.history.append(pos.seq_num, pos.timestamp, mark)
+                        if remote && mark is .Paint(line) { b.pointer(event.actor, line.b, line.ink, now) }
+                    },
+                    .Hover { cell, ink } => if remote { b.pointer(event.actor, cell, ink, now) },
+                }
+            },
+            .None => b.ignored += 1,
+        }
+    }
+    if b.mode is .Live { b.live() }
+}
+
+priv fn sample_line(x: u64, ink: u8) -> Mark {
+    let a = Cell { x: x.to_u8(), y: 0 }
+    .Paint(Line { a, b: a, ink })
+}
+
+priv fn sample_event(actor: u64, id: u64, seq: u64, action: Action) -> s2.records.SequencedRecord {
+    let event = Stroke { actor, id, action }
+    s2.records.SequencedRecord { position: .{ seq_num: seq, timestamp: seq * 80 }, body: event.encode(), headers: [] }
+}
+
+test "a peer can draw during rewind without moving the historical checkpoint" {
+    let b = Board.new(1)
+    b.ingest(s2.proto.ReadBatch { records: [
+        sample_event(2, 1, 0, .Draw(sample_line(0, 3))),
+        sample_event(2, 2, 1, .Hover { cell: .{ x: 1, y: 0 }, ink: 3 }),
+    ], tail: .None }, 1, 50)
+    assert b.history.frames.len() == 1 && b.position() == 2 && b.cursors.len() == 1
+    b.seek(1)
+    b.ingest(s2.proto.ReadBatch { records: [sample_event(2, 3, 2, .Draw(sample_line(0, 4)))], tail: .None }, 1, 100)
+    assert b.position() == 1 && b.lag() == 2 && b.visible()[0] == 3
+    b.toggle()
+    b.step(3, 100)
+    assert b.mode is .Live && b.visible()[0] == 4 && b.lag() == 0
+}
+
+test "optimistic local marks reconcile against S2 order and do not enter a branch early" {
+    let b = Board.new(1)
+    b.pending.push(Stroke { actor: 1, id: 1, action: .Draw(sample_line(0, 2)) })
+    b.ingest(s2.proto.ReadBatch { records: [sample_event(2, 1, 0, .Draw(sample_line(0, 7)))], tail: .None }, 1, 10)
+    assert b.cursors.is_empty() && b.visible()[0] == 2 && b.history.pixels[0] == 7
+    b.seek(1)
+    assert b.visible()[0] == 7
+    b.ingest(s2.proto.ReadBatch { records: [sample_event(1, 1, 1, .Draw(sample_line(0, 2)))], tail: .None }, 1, 30)
+    assert b.visible()[0] == 7 && b.pending.is_empty()
+    b.live()
+    assert b.visible()[0] == 2
+}

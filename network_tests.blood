@@ -1,0 +1,117 @@
+namespace afterimage
+
+priv fn check(ok: bool, message: str) fails { s2.errors.S2Error } {
+    if !ok { fail s2.errors.validation("test", message) }
+}
+
+priv fn send_job(jobs: std.sync.Channel<Job>, move job: Job) fails { s2.errors.S2Error } {
+    check(jobs.try_send(move job).is_ok(), "command channel full or closed")?
+}
+
+priv fn next_notice(notices: std.sync.Channel<Notice>, deadline: u64) -> Notice
+    needs { std.sys.Clock } fails { s2.errors.S2Error }
+{
+    while std.sys.Clock.now() < deadline {
+        let result = notices.try_recv()
+        if move result is .Ok(event) { return move event }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    fail s2.errors.validation("test", "timed out waiting for S2 progress")
+}
+
+priv fn await_board(notices: std.sync.Channel<Notice>, mut board: Board, count: u64, joined: bool)
+    -> str needs { std.sys.Clock } fails { s2.errors.S2Error }
+{
+    let deadline = std.sys.Clock.now() + 15_000_000_000
+    let room = ""
+    loop {
+        let value = next_notice(notices, deadline)?
+        match move value {
+            .Joined { room: name, tail } => { room = move name; board = Board.new(tail) },
+            .Records(batch) => board.ingest(batch, 999, 1),
+            .Offline(text) => fail s2.errors.validation("test", text),
+            _ => (),
+        }
+        if (!joined || !room.is_empty()) && board.next >= count { return room }
+    }
+}
+
+priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.sys.Clock, ui.WindowHost, std.sys.Env,
+    std.sys.Random, std.sys.Stdio, std.sys.Net, std.sys.Poll, std.sys.TlsRoots } fails { s2.errors.S2Error }
+{
+    let a = std.sync.Channel.new<Job>(128)
+    let b = std.sync.Channel.new<Job>(128)
+    let left = std.sync.Channel.new<Notice>(32)
+    let right = std.sync.Channel.new<Notice>(32)
+    defer std.sync.Channel.release(move a)
+    defer std.sync.Channel.release(move b)
+    defer std.sync.Channel.release(move left)
+    defer std.sync.Channel.release(move right)
+    let caller = std.perf.thread_id()
+    let seed = opening().len()
+    scope {
+        let one = fork { worker("", config, a, left, caller) }
+        let two = fork { worker("", config, b, right, caller) }
+        defer {
+            a.close()
+            b.close()
+            left.close()
+            right.close()
+            std.tasks.Task.join_ok(move one)
+            std.tasks.Task.join_ok(move two)
+        }
+        let x = Board.new()
+        let y = Board.new()
+        let _ = await_board(left, mut x, seed, true)?
+        let _ = await_board(right, mut y, seed, true)?
+        check(x.next == seed && x.history.pixels == y.history.pixels, "inconsistent concurrent room creation")?
+        send_job(a, .Write(.{ actor: 1, id: 1, action: .Draw(sample_line(5, 2)) }))?
+        send_job(b, .Write(.{ actor: 2, id: 1, action: .Draw(sample_line(6, 3)) }))?
+        let _ = await_board(left, mut x, seed + 2, false)?
+        let _ = await_board(right, mut y, seed + 2, false)?
+        check(x.visible() == y.visible() && y.visible()[5] == 2 && x.visible()[6] == 3, "clients diverged")?
+        x.seek(seed + 1)
+        let old = x.visible()
+        let parent = Origin { room: config.room.clone(), position: x.position() }
+        send_job(a, .Branch { parent: move parent, pixels: old.clone() })?
+        let branch = await_board(left, mut x, 1, true)?
+        check(x.parent is .Some(p) && p.position == seed + 1 && p.room == config.room, "wrong parent")?
+        check(x.visible() == old && x.history.frames.is_empty() && x.visible() != y.visible(), "wrong fork pixels")?
+        send_job(a, .Write(.{ actor: 1, id: 2, action: .Draw(.Clear) }))?
+        let _ = await_board(left, mut x, 2, false)?
+        check(x.visible() == blank(), "branch edit failed")?
+        send_job(b, .Enter(branch.clone()))?
+        let _ = await_board(right, mut y, 2, true)?
+        check(y.visible() == x.visible() && y.history.at(0) == old, "branch rejoin failed")?
+        send_job(a, .Enter(config.room.clone()))?
+        let _ = await_board(left, mut x, seed + 2, true)?
+        check(x.visible()[5] == 2 && x.visible()[6] == 3, "branch edit leaked to the source room")?
+        send_job(b, .Enter(config.room.clone()))?
+        let _ = await_board(right, mut y, seed + 2, true)?
+        draw_together(config, move x, move y, a, b, left, right)?
+        std.sys.Stdio.eprintln("Afterimage confirmed $seed opening strokes, concurrent drawing, rewind, branch and rejoin")
+    }
+}
+
+test "two independent clients share live strokes and reopen an isolated historical fork on Lite" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ui.WindowHost } {
+        let configured = std.sys.Env.var("AFTERIMAGE_TEST_PORT")
+        let ran = false
+        if configured is .Some(value) {
+            let port = std.num.parse_u64(value)?
+            let suffix = s2.transport.request_token()?
+            let config = Options { basin: "ai-test-$suffix", room: "main", seat: 1, cloud: false, seed: true, port }
+            defer {
+                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                    if (try connect(config)).ok() is .Some(client) {
+                        defer s2.S2Client.release(move client)
+                        client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) }
+                    }
+                }
+            }
+            two_clients(config) catch { e => { std.sys.Stdio.eprintln(e.message()); fail e } }
+            ran = true
+        }
+        assert ran == configured.is_some()
+    }
+}

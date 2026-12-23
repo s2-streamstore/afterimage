@@ -1,0 +1,168 @@
+namespace afterimage
+
+// Version 1: "AI", version, kind, and big-endian integers. A drawing record
+// carries a per-process random ID and a monotonically increasing local ID.
+// The service supplies ordering and timestamps.
+@derive(Copy, Eq)
+priv enum Action {
+    Draw(Mark),
+    Hover { cell: Cell, ink: u8 },
+}
+
+@derive(Copy, Eq)
+pub struct Stroke {
+    actor: u64,
+    id: u64,
+    action: Action,
+}
+
+priv struct Origin {
+    room: str,
+    position: u64,
+}
+
+priv enum Packet {
+    Event(Stroke),
+    Snapshot { parent: Origin, pixels: Vec<u8> },
+}
+
+priv fn valid_room(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 { return false }
+    let i: u64 = 0
+    while i < name.len() {
+        let c = name.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95) { return false }
+        i += 1
+    }
+    true
+}
+
+priv fn header(kind: u8) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("AI")
+    bytes.push_byte(1)
+    bytes.push_byte(kind)
+    move bytes
+}
+
+pub fn Stroke.encode(e: Stroke) -> Vec<u8> {
+    let kind: u8 = match e.action {
+        .Draw(.Paint(_)) => 1,
+        .Draw(.Clear) => 2,
+        .Hover { .. } => 3,
+    }
+    let b = header(kind)
+    b.push_u64_be(e.actor)
+    b.push_u64_be(e.id)
+    match e.action {
+        .Draw(.Paint(line)) => {
+            b.push_byte(line.a.x)
+            b.push_byte(line.a.y)
+            b.push_byte(line.b.x)
+            b.push_byte(line.b.y)
+            b.push_byte(line.ink)
+            b.push_byte(line.radius.to_u8())
+        },
+        .Hover { cell, ink } => {
+            b.push_byte(cell.x)
+            b.push_byte(cell.y)
+            b.push_byte(ink)
+        },
+        .Draw(.Clear) => (),
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn snapshot(parent: Origin, pixels: [u8]) -> Vec<u8> {
+    let b = header(4)
+    b.push_u64_be(parent.position)
+    b.push_byte(parent.room.len().to_u8())
+    b.push_str(parent.room)
+    b.push_bytes(pixels)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+priv fn number(bytes: [u8], offset: u64) -> u64 {
+    let n: u64 = 0
+    let i = offset
+    while i < offset + 8 {
+        n = (n << 8) | bytes[i].to_u64()
+        i += 1
+    }
+    n
+}
+
+priv fn point(bytes: [u8], offset: u64) -> Option<Cell> {
+    let x = bytes[offset].to_u64()
+    let y = bytes[offset + 1].to_u64()
+    if x >= COLS || y >= ROWS { return .None }
+    .Some(Cell { x: x.to_u8(), y: y.to_u8() })
+}
+
+// Validate the entire body before it reaches the renderer. Other clients may
+// share a stream, including clients using a newer codec.
+priv fn decode(b: [u8]) -> Option<Packet> {
+    if b.len() < 4 || b[0] != 65 || b[1] != 73 || b[2] != 1 { return .None }
+    if b[3] == 4 {
+        if b.len() < 13 { return .None }
+        let start = 13 + b[12].to_u64()
+        if b.len() != start + CELLS { return .None }
+        let room = std.text.from_utf8_slice(b[13..start]) ?? ""
+        if !valid_room(room) { return .None }
+        let pixels = b[start..b.len()]
+        for ink in pixels { if ink.to_u64() >= INKS { return .None } }
+        let parent = Origin { room: move room, position: number(b, 4) }
+        return .Some(.Snapshot { parent: move parent, pixels: pixels.to_vec() })
+    }
+    if b.len() < 20 { return .None }
+    let actor = number(b, 4)
+    let id = number(b, 12)
+    let action: Action = match b[3] {
+        1 => {
+            if b.len() != 26 || b[24].to_u64() >= INKS || b[25] > 2 { return .None }
+            let .Some(a) = point(b, 20) else { return .None }
+            let .Some(end) = point(b, 22) else { return .None }
+            .Draw(.Paint(Line { a, b: end, ink: b[24], radius: b[25].to_u64() }))
+        },
+        2 => {
+            if b.len() != 20 { return .None }
+            .Draw(.Clear)
+        },
+        3 => {
+            if b.len() != 23 || b[22].to_u64() >= INKS { return .None }
+            let .Some(cell) = point(b, 20) else { return .None }
+            .Hover { cell, ink: b[22] }
+        },
+        _ => return .None,
+    }
+    .Some(.Event(Stroke { actor, id, action }))
+}
+
+test "wire round trips strokes and rejects invalid coordinates and versions" {
+    let line = Line { a: .{ x: 111, y: 63 }, b: .{ x: 0, y: 0 }, radius: 2, ink: 7 }
+    let actions: Vec<Action> = [.Draw(.Paint(line)), .Hover { cell: line.a, ink: 3 }, .Draw(.Clear)]
+    for action in actions {
+        let e = Stroke { action, actor: 18446744073709551615, id: 54321 }
+        let b = e.encode()
+        assert decode(b) is .Some(.Event(other)) && e == other
+        let n: u64 = 0
+        while n < b.len() {
+            assert decode(b[0..n]).is_none()
+            n += 1
+        }
+        if b.len() > 20 { b[20] = 112; assert decode(b).is_none() }
+        b[2] = 2
+        assert decode(b).is_none()
+    }
+}
+
+test "snapshot is self contained, validated and names its exclusive source position" {
+    let pixels = blank()
+    pixels[CELLS - 1] = 4
+    let body = snapshot(Origin { room: "studio", position: 812 }, pixels)
+    assert decode(body) is .Some(.Snapshot { parent, pixels: restored }) &&
+        parent.room == "studio" && parent.position == 812 && restored[CELLS - 1] == 4
+    body[body.len() - 1] = 255
+    assert decode(body).is_none()
+    assert !valid_room("../other") && !valid_room("studio/extra")
+}

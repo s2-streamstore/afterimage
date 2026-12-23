@@ -1,0 +1,122 @@
+namespace afterimage
+
+priv const PREFIX: str = "afterimage/"
+
+priv struct Options {
+    basin: str,
+    room: str,
+    seed: bool,
+    cloud: bool,
+    port: u64,
+    seat: u64,
+}
+
+priv fn options() -> Options needs { std.sys.Env } fails { s2.errors.S2Error } {
+    let cloud = std.sys.Env.var("AFTERIMAGE_CLOUD") == .Some("1")
+    let room = std.sys.Env.var("AFTERIMAGE_ROOM") ?? "main"
+    if !valid_room(room) { fail s2.errors.validation("room", "expected 1–32 lowercase letters, digits, - or _") }
+    let basin = std.sys.Env.var("AFTERIMAGE_BASIN") ?? "afterimage-local"
+    let _ = s2.names.BasinName.new(basin)?
+    let port = std.num.parse_u64(std.sys.Env.var("AFTERIMAGE_PORT") ?? "8707") ?? 0
+    if port == 0 || port > 65535 { fail s2.errors.validation("port", "expected a port from 1 to 65535") }
+    let seat: u64 = if std.sys.Env.var("AFTERIMAGE_SEAT") == .Some("2") { 2 } else { 1 }
+    let seed = (std.sys.Env.var("AFTERIMAGE_SEED") ?? if cloud { "0" } else { "1" }) == "1"
+    Options { basin: move basin, room: move room, cloud, port, seat, seed }
+}
+
+priv fn connect(config: Options, token: str = "") -> s2.S2Client fails { s2.errors.S2Error } {
+    // Never send a cloud token to a configurable endpoint. Local rooms always
+    // use loopback and the Lite placeholder even if a shell exports a token.
+    if config.cloud {
+        if token.is_empty() { fail s2.errors.validation("cloud", "set S2_ACCESS_TOKEN") }
+        return s2.S2Client.new(token)?
+    }
+    let url = "http://127.0.0.1:${config.port}"
+    s2.S2Client.new("ignored", s2.endpoints.Endpoints.new(url, url)?)?
+}
+
+priv fn exists(error: s2.errors.S2Error) -> bool {
+    error.server_error() is .Some(server) && server.status == 409 && server.code == .Some("resource_already_exists")
+}
+
+priv fn local_basin(client: s2.S2Client, name: str)
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
+{
+    let result = try client.create_basin(s2.types.CreateBasinRequest { basin: name.clone() })
+    if result is .Err(error) { if !exists(error) { fail error.clone() } }
+}
+
+priv fn new_stream(basin: s2.S2Basin, room: str)
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
+{
+    let config = s2.types.StreamConfig { retention_policy: .Some(.Infinite(s2.types.InfiniteRetention {})) }
+    let _ = basin.create_stream(s2.types.CreateStreamRequest { stream: "$PREFIX$room", config: .Some(move config) })?
+}
+
+priv fn seed_room(stream: s2.S2Stream)
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
+{
+    let records: Vec<s2.records.AppendRecord> = []
+    for line in opening() {
+        let e = Stroke { actor: 0, id: records.len() + 1, action: .Draw(.Paint(line)) }
+        records.push(s2.records.AppendRecord.new(e.encode())?)
+    }
+    let batch = s2.records.AppendBatch.new(move records, .Some(0))?
+    let result = try stream.append(batch)
+    if result is .Err(error) {
+        // A second window may have populated the room in the meantime.
+        if !(error is .SeqNumMismatchError { .. }) { fail error.clone() }
+    }
+}
+
+priv fn join_room(basin: s2.S2Basin, room: str, seed: bool) -> (s2.S2Stream, u64)
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
+{
+    if !valid_room(room) { fail s2.errors.validation("room", "invalid room name") }
+    let stream = basin.stream("$PREFIX$room")?
+    errdefer s2.S2Stream.release(move stream)
+    // Reading a shared room only requires data-plane access. Provision on
+    // the explicit not-found response, never overwrite an existing config.
+    let checked = try stream.check_tail()
+    let tail = match checked {
+        .Ok(position) => position.seq_num,
+        .Err(error) => {
+            if !(error.server_error() is .Some(server) && server.status == 404 && server.code == .Some("stream_not_found")) {
+                fail error.clone()
+            }
+            new_stream(basin, room) catch { e => if !exists(e) { fail e } }
+            stream.check_tail()?.seq_num
+        },
+    }
+    if seed && tail == 0 {
+        seed_room(stream)?
+        tail = stream.check_tail()?.seq_num
+    }
+    (move stream, tail)
+}
+
+priv fn branch_room(basin: s2.S2Basin, parent: Origin, pixels: [u8]) -> str
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
+{
+    let token = s2.transport.request_token()?
+    let name = "cut-${token[0..8]}"
+    new_stream(basin, name)?
+    let stream = basin.stream("$PREFIX$name")?
+    defer s2.S2Stream.release(move stream)
+    let record = s2.records.AppendRecord.new(snapshot(parent, pixels))?
+    let _ = stream.append_record(move record, .Some(0))?
+    name
+}
+
+priv fn discover(basin: s2.S2Basin) -> Vec<str>
+    needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
+{
+    let rooms = basin.list_all_streams(s2.types.ListOptions { prefix: .Some(PREFIX) })
+    let names: Vec<str> = []
+    while rooms.next()? is .Some(info) {
+        if !info.name.starts_with(PREFIX) || info.deleted_at.is_some() { continue }
+        let name = info.name[PREFIX.len()..info.name.len()].clone()
+        if valid_room(name) { names.push(move name) }
+    }
+    move names
+}

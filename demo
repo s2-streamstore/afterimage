@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    cat <<'USAGE'
+Usage: ./demo [--room NAME] [--blank | --seed] [--single | --two | --seat 1|2]
+              [--port NUMBER] [--root DIR] [--join | --cloud BASIN]
+              [--snapshot FILE | --test]
+
+  Default      Start persistent S2 Lite and two independent native windows.
+  --single     Open just the first window.
+  --seat N     Open just window 1 (Luma) or 2 (Nova).
+  --join       Join an already running loopback Lite server.
+  --cloud      Use an existing s2.dev basin and S2_ACCESS_TOKEN. Defaults to one window.
+  --room       Choose the stream afterimage/NAME. Default is main.
+  --blank      Skip the opening drawing. Existing history is never cleared.
+  --seed       Draw First light on an empty stream. Default locally, opt-in on cloud.
+  --port       Set the loopback port. Default is 8707.
+  --root       Set the local data directory.
+  --snapshot   Render a native frame from S2 to a PNG, then exit.
+  --test       Run model, native input, and multiplayer tests on local Lite.
+USAGE
+}
+
+die() { printf 'Afterimage: %s\n' "$*" >&2; exit 2; }
+# Never pass a cloud credential to the build, Lite, or a local client.
+unset cloud_token
+cloud_token=${S2_ACCESS_TOKEN-}
+unset S2_ACCESS_TOKEN S2_ACCOUNT_ENDPOINT S2_BASIN_ENDPOINT AFTERIMAGE_TEST_PORT
+unset AFTERIMAGE_SCREENSHOT AFTERIMAGE_CLOUD AFTERIMAGE_BASIN AFTERIMAGE_SEED
+room=main
+port=8707
+root="$HOME/Library/Application Support/Afterimage/lite"
+seat=1
+count=
+seed=
+mode=local
+basin=afterimage-local
+action=launch
+snapshot=
+while (( $# )); do
+    case "$1" in
+        --help|-h) usage; exit 0 ;;
+        --single) count=1 ;;
+        --two) count=2 ;;
+        --seat) shift; seat=${1-}; count=1 ;;
+        --blank) seed=0 ;;
+        --seed) seed=1 ;;
+        --room) shift; room=${1-} ;;
+        --port) shift; port=${1-} ;;
+        --root) shift; root=${1-} ;;
+        --join) [[ $mode == local ]] || die "choose --join or --cloud"; mode="join" ;;
+        --cloud) [[ $mode == local ]] || die "choose --join or --cloud"; shift; basin=${1-}; mode=cloud ;;
+        --snapshot) shift; snapshot=${1-}; action=shot ;;
+        --test) action="test" ;;
+        *) die "unknown option $1. Try ./demo --help" ;;
+    esac
+    (( $# )) || die "missing option value"
+    shift
+done
+[[ $room =~ ^[a-z0-9_-]{1,32}$ ]] || die "room names use 1–32 lowercase letters, digits, _ or -"
+if ! [[ $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then die "invalid port"; fi
+[[ $seat == 1 || $seat == 2 ]] || die "seat must be 1 or 2"
+[[ $action != shot || -n $snapshot ]] || die "provide a snapshot file"
+[[ -n $root && $root != / ]] || die "choose a data directory"
+[[ $root = /* ]] || root="$PWD/$root"
+if [[ -n $snapshot && $snapshot != /* ]]; then snapshot="$PWD/$snapshot"; fi
+if [[ $mode == cloud ]]; then
+    [[ $action != test ]] || die "the test suite only runs on Lite"
+    [[ -n $basin && -n $cloud_token ]] || die "cloud mode needs a basin and S2_ACCESS_TOKEN"
+    seed=${seed:-0}
+    count=${count:-1}
+    export AFTERIMAGE_CLOUD=1
+else
+    cloud_token=
+    seed=${seed:-1}
+    count=${count:-2}
+fi
+cd "$(dirname "$0")"
+export PATH="$HOME/.blood/bin:$PATH"
+command -v blood >/dev/null || die "install Blood 0.0.19 as described in README.md"
+if [[ $mode == local ]]; then
+    command -v s2 >/dev/null || die "install the S2 CLI as described in README.md"
+fi
+blood pkg fetch
+mkdir -p build
+if [[ $action != test ]]; then blood build --dev -o build/afterimage; fi
+
+lite=
+first=
+second=
+lock=
+# Called by the EXIT trap, including on Ctrl-C.
+# shellcheck disable=SC2329
+stop_all() {
+    trap - EXIT INT TERM HUP
+    for pid in "$first" "$second"; do
+        if [[ -n $pid ]]; then kill -TERM "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi
+    done
+    if [[ -n $lite ]]; then
+        kill -INT "$lite" 2>/dev/null || true
+        wait "$lite" 2>/dev/null || true
+    fi
+    if [[ -n $lock ]]; then rm -f "$lock/owner"; rmdir "$lock" || true; fi
+}
+trap stop_all EXIT
+trap 'exit 130' INT TERM HUP
+if [[ $mode == local ]]; then
+    if curl -s --noproxy '*' --max-time 1 -o /dev/null "http://127.0.0.1:$port/v1/basins"; then
+        die "port $port is already serving HTTP. Use --join for an existing Lite or choose another --port."
+    fi
+    mkdir -p "$root"
+    if ! mkdir "$root/.afterimage-lock" 2>/dev/null; then
+        die "data directory in use. Use --join or another --root. See README.md for stale locks."
+    fi
+    lock="$root/.afterimage-lock"
+    printf '%s\n' "$$" > "$lock/owner"
+    log="build/lite-$port.log"
+    env -i "HOME=$HOME" "PATH=$PATH" "TMPDIR=${TMPDIR:-/tmp}" s2 lite \
+        --bind-address 127.0.0.1 --port "$port" --no-cors --no-dashboard \
+        --local-root "$root" > "$log" 2>&1 &
+    lite=$!
+    ready=0
+    for ((i=0; i<200; i++)); do
+        kill -0 "$lite" 2>/dev/null || break
+        if curl -fsS --noproxy '*' --max-time 1 -H 'Authorization: Bearer ignored' \
+            "http://127.0.0.1:$port/v1/basins" >/dev/null 2>&1; then
+            sleep 0.1
+            if kill -0 "$lite" 2>/dev/null; then ready=1; fi
+            break
+        fi
+        sleep 0.1
+    done
+    [[ $ready == 1 ]] || { tail -12 "$log" >&2; die "Lite could not start. Check --port and --root."; }
+    printf 'S2 Lite on 127.0.0.1:%s • %s\n' "$port" "$root"
+fi
+export AFTERIMAGE_PORT=$port AFTERIMAGE_ROOM=$room AFTERIMAGE_SEED=$seed AFTERIMAGE_BASIN=$basin
+if [[ $action == test ]]; then
+    AFTERIMAGE_TEST_PORT=$port BLOOD_NO_VERDICT_CACHE=1 blood test --show-output
+    exit
+fi
+if [[ $action == shot ]]; then
+    S2_ACCESS_TOKEN=$cloud_token AFTERIMAGE_SEAT=$seat AFTERIMAGE_SCREENSHOT=$snapshot build/afterimage
+    exit
+fi
+status=0
+S2_ACCESS_TOKEN=$cloud_token AFTERIMAGE_SEAT=$seat build/afterimage &
+first=$!
+if [[ $count == 2 ]]; then
+    S2_ACCESS_TOKEN=$cloud_token AFTERIMAGE_SEAT=$((3-seat)) build/afterimage &
+    second=$!
+fi
+wait "$first" || status=$?
+first=
+if [[ -n $second ]]; then wait "$second" || status=$?; second=; fi
+exit "$status"

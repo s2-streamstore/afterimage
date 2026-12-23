@@ -1,0 +1,247 @@
+namespace afterimage
+
+@derive(Copy, Eq)
+priv enum Phase { Down, Drag, Up }
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Tick,
+    Pointer { phase: Phase, cell: Cell, erase: bool },
+    Leave,
+    Ink(u8),
+    Size(u64),
+    Erase,
+    Clear,
+    Scrub(u64),
+    SeekDown(u64),
+    SeekMove(u64),
+    SeekUp,
+    Step(i64),
+    Play,
+    Speed,
+    Live,
+    Branch,
+    Browse,
+    Select(u64),
+    Page(i64),
+    Dismiss,
+    Retry,
+}
+
+pub struct Studio {
+    board: Board,
+    actor: u64,
+    seat: u64,
+    cloud: bool,
+    room: str,
+    ink: u8,
+    eraser: bool = false,
+    radius: u64 = 0,
+    hover: Option<Cell> = .None,
+    down: Option<Cell> = .None,
+    clearing: bool = false,
+    erase_drag: bool = false,
+    hover_ms: u64 = 0,
+    next_id: u64 = 1,
+    outgoing: Vec<Job> = [],
+    switching: bool = true,
+    offline: str = "",
+    busy: bool = false,
+    scrubbing: bool = false,
+    browse: bool = false,
+    rooms: Vec<str> = [],
+    listing: bool = false,
+    listing_failed: bool = false,
+    page: u64 = 0,
+    speed: u64 = 4,
+    now: u64 = 0,
+    rate_ms: u64 = 0,
+    recent: u64 = 0,
+    rate: u64 = 0,
+    ack_us: Option<u64> = .None,
+    width: f32 = 720.0,
+    height: f32 = 636.0,
+}
+
+pub fn Studio.new(config: Options, actor: u64) -> Studio {
+    Studio { board: Board.new(), actor, seat: config.seat, cloud: config.cloud,
+        room: config.room.clone(), ink: if config.seat == 1 { 1 } else { 4 } }
+}
+
+pub fn Studio.ready(s: Studio) -> bool {
+    !s.switching && s.offline.is_empty() && s.board.next >= s.board.initial_tail
+}
+
+pub fn Studio.writable(s: Studio) -> bool {
+    s.ready() && s.board.mode is .Live && !s.browse
+}
+
+pub fn Studio.can_branch(s: Studio) -> bool {
+    s.ready() && s.board.pending.is_empty() && s.board.ignored == 0
+}
+
+pub fn Studio.color(s: Studio) -> u8 {
+    if s.eraser || s.erase_drag { 0 } else { s.ink }
+}
+
+priv fn Studio.post(mut s: Studio, action: Action) {
+    // Bound optimistic state when the connection cannot keep up. Slow
+    // networks should never silently discard marks the user can see.
+    if s.outgoing.len() >= 512 || s.board.pending.len() >= 1024 {
+        if action is .Draw(_) { s.busy = true }
+        return
+    }
+    let stroke = Stroke { actor: s.actor, id: s.next_id, action }
+    s.next_id += 1
+    if action is .Draw(_) { s.board.pending.push(stroke) }
+    s.outgoing.push(.Write(stroke))
+}
+
+priv fn Studio.pointer(mut s: Studio, phase: Phase, cell: Cell, erase: bool) {
+    if !s.writable() { return }
+    s.hover = .Some(cell)
+    if phase is .Down {
+        s.clearing = false
+        s.down = .Some(cell)
+        s.erase_drag = erase
+    }
+    if s.down is .Some(last) {
+        if phase is .Down || last != cell {
+            let mark = Line { a: last, b: cell, ink: s.color(), radius: s.radius }
+            s.post(.Draw(.Paint(mark)))
+            s.down = .Some(cell)
+        }
+    } else if s.now >= s.hover_ms + 50 {
+        s.hover_ms = s.now
+        let color = s.color()
+        s.post(.Hover { cell, ink: color })
+    }
+    if phase is .Up { s.down = .None; s.erase_drag = false }
+}
+
+pub fn Studio.notice(mut s: Studio, move value: Notice) {
+    match move value {
+        .Joined { room, tail } => {
+            s.room = move room
+            s.board = Board.new(tail)
+            s.switching = false
+            s.offline = ""
+            s.ack_us = .None
+            s.recent = 0
+            s.rate = 0
+            s.rate_ms = s.now
+            s.busy = false
+            s.browse = false
+        },
+        .Records(batch) => {
+            let prev = s.board.next
+            s.board.ingest(batch, s.actor, s.now)
+            let base = std.num.max(prev, s.board.initial_tail)
+            if s.board.next > base { s.recent += s.board.next - base }
+            if s.board.pending.is_empty() { s.busy = false }
+        },
+        .Tail(tail) => s.board.tail = std.num.max(s.board.tail, tail),
+        .Ack { seq, micros, .. } => {
+            s.ack_us = .Some(micros)
+            s.board.tail = std.num.max(s.board.tail, seq + 1)
+        },
+        .Rooms(names) => {
+            s.rooms = move names
+            s.listing = false
+            s.listing_failed = false
+            s.page = 0
+        },
+        .Unlisted => { s.listing_failed = true; s.listing = false },
+        .Offline(reason) => {
+            s.offline = move reason
+            s.switching = false
+            s.down = .None
+            s.outgoing.clear()
+            s.browse = false
+        },
+    }
+}
+
+pub fn Studio.advance(mut s: Studio, now: u64) {
+    let elapsed = std.num.max(now, s.now) - s.now
+    s.now = now
+    s.board.step(elapsed, s.speed)
+    if s.rate_ms == 0 { s.rate_ms = now }
+    if now >= s.rate_ms + 1000 {
+        s.rate = (s.recent * 1000 + 500) / (now - s.rate_ms)
+        s.rate_ms = now
+        s.recent = 0
+    }
+    while !s.board.cursors.is_empty() && s.board.cursors[0].seen + 2400 <= now {
+        s.board.cursors.drop_front(1)
+    }
+}
+
+priv fn Studio.enter(mut s: Studio, room: str) {
+    s.outgoing.push(.Enter(room.clone()))
+    s.browse = false
+    s.offline = ""
+    s.switching = true
+    s.down = .None
+}
+
+pub fn Studio.act(mut s: Studio, msg: Msg) {
+    if !(msg is .Clear || msg is .Tick || msg is .Leave) { s.clearing = false }
+    match msg {
+        .Tick => (),
+        .Pointer { phase, cell, erase } => s.pointer(phase, cell, erase),
+        .Leave => { s.down = .None; s.hover = .None; s.erase_drag = false },
+        .Ink(ink) => { s.ink = ink; s.eraser = false },
+        .Size(size) => s.radius = size,
+        .Erase => s.eraser = !s.eraser,
+        .Clear => if s.writable() {
+            if s.clearing { s.post(.Draw(.Clear)) }
+            s.clearing = !s.clearing
+        },
+        .SeekDown(fraction) => { s.scrubbing = true; s.act(.Scrub(fraction)) },
+        .SeekMove(fraction) => if s.scrubbing { s.act(.Scrub(fraction)) },
+        .SeekUp => s.scrubbing = false,
+        .Scrub(fraction) => {
+            s.down = .None
+            let total = s.board.history.frames.len()
+            let time = (s.board.history.time_ms(total) * fraction + 5000) / 10000
+            let count = s.board.history.count_at(time)
+            s.board.seek(count)
+        },
+        .Step(delta) => {
+            let next = std.num.max(0i64, s.board.count.to_i64() + delta)
+            s.board.seek(next.to_u64())
+        },
+        .Play => s.board.toggle(),
+        .Speed => s.speed = match s.speed { 1 => 4, 4 => 16, 16 => 100, _ => 1 },
+        .Live => { s.board.live(); s.browse = false },
+        .Branch => if s.can_branch() {
+            let parent = Origin { room: s.room.clone(), position: s.board.position() }
+            s.outgoing.push(.Branch { parent: move parent, pixels: s.board.visible() })
+            s.switching = true
+            s.browse = false
+        },
+        .Browse => if s.ready() {
+            s.browse = !s.browse
+            if s.browse {
+                s.listing = true
+                s.outgoing.push(.Browse)
+                s.down = .None
+            }
+        },
+        .Select(i) => if i < s.rooms.len() {
+            let name = s.rooms[i].clone()
+            if name == s.room { s.browse = false } else { s.enter(name) }
+        },
+        .Page(delta) => {
+            let next = std.num.max(0i64, s.page.to_i64() + delta).to_u64()
+            if next * 5 < s.rooms.len() { s.page = next }
+        },
+        .Retry => if !s.offline.is_empty() { let name = s.room.clone(); s.enter(name) },
+        .Dismiss => {
+            if s.browse { s.browse = false } else { s.board.live() }
+            s.down = .None
+            s.clearing = false
+        },
+    }
+}

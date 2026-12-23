@@ -1,0 +1,116 @@
+namespace afterimage
+
+priv fn shell(s: Studio, mut sh: ui.app.Shell<u64, Msg>) {
+    let x: f32 = if s.seat == 1 { 18.0 } else { s.width + 34.0 }
+    sh.window_with(1, "Afterimage  /  ${s.room}  /  ${actor_name(s.actor)}", ui.app.WindowSpec {
+        kind: .Standard {
+            initial_size: .{ w: s.width, h: s.height },
+            initial_origin: .Some(.{ x, y: 68.0 }),
+            min: .Some(.{ w: 610.0, h: 575.0 }),
+        },
+    })
+    sh.every("tick", std.time.millis(if s.board.mode is .Playing { 16 } else { 30 }), .Tick)
+}
+
+priv fn draw(_id: u64, s: Studio, mut v: ui.View<Msg>) {
+    let style = v.style(ui.Style { bg: .Some(rgb(0x0d1018)) })
+    let scale = std.num.max(1.0f32, std.num.min((v.width() - 40.0) / COLS.to_f32(), (v.height() - 247.0) / ROWS.to_f32()))
+    let width = (scale * COLS.to_f32()).round()
+    let height = (scale * ROWS.to_f32()).round()
+    v.key(.Escape, ui.Mods {}, .Dismiss)
+    v.key(.Space, ui.Mods {}, .Play)
+    v.key(.Left, ui.Mods {}, .Step(-1))
+    v.key(.Right, ui.Mods {}, .Step(1))
+    v.key(.Home, ui.Mods {}, .Scrub(0))
+    v.key(.End, ui.Mods {}, .Live)
+    v.key(.Char { ch: 'l' }, ui.Mods {}, .Live)
+    v.key(.Char { ch: 'f' }, ui.Mods {}, .Branch)
+    v.key(.Char { ch: 'e' }, ui.Mods {}, .Erase)
+    v.key(.Char { ch: 'r' }, ui.Mods {}, .Browse)
+    v.key(.Char { ch: 's' }, ui.Mods {}, .Speed)
+    let n: u8 = 1
+    while n <= 8 {
+        v.key(.Char { ch: n.to_u32() + 48 }, ui.Mods {}, .Ink(n))
+        n += 1
+    }
+    v.col("base", ui.Box { style, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("studio", ui.Box { w: px(width), gap: 8.0 }) { mut v =>
+            heading(mut v, s)
+            surface(mut v, s, width, height, scale)
+            tools(mut v, s)
+            transport(mut v, s, width)
+            footer(mut v, s, width)
+        }
+    }
+}
+
+priv fn on(mut s: Studio, move msg: Msg, mut _cmds: ui.Cmds<Msg>) { s.act(msg) }
+
+priv fn pump(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) {
+    let i: u64 = 0
+    while i < 32 {
+        let .Some(notice) = notices.try_recv().ok() else { break }
+        s.notice(move notice)
+        i += 1
+    }
+    let sent: u64 = 0
+    while sent < s.outgoing.len() && jobs.try_send(s.outgoing[sent].clone()).is_ok() { sent += 1 }
+    if sent > 0 { s.outgoing.drop_front(sent) }
+}
+
+priv fn desktop(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>, screenshot: str) -> u8
+    needs { ui.WindowHost, std.sys.Clock }
+{
+    let headless = !screenshot.is_empty()
+    let runner = if headless { ui.app.Runner.open_headless<u64, Msg>() } else { ui.app.Runner.open<u64, Msg>() }
+    defer runner.close()
+    runner.font(1, "Avenir Next", 7)
+    runner.font(2, "Menlo", 4)
+    let frames: u64 = 0
+    let deadline = std.sys.Clock.now() + 30_000_000_000
+    while runner.next(mut s, shell, draw, on) {
+        if runner.open_error_count() > 0 { return 1 }
+        s.advance(std.sys.Clock.now() / 1_000_000)
+        pump(mut s, jobs, notices)
+        if headless {
+            if !s.offline.is_empty() || std.sys.Clock.now() > deadline { return 1 }
+            if s.ready() { frames += 1 }
+            if frames > 2 {
+                let ok = false
+                let _ = runner.with_window(1) { mut window => ok = window.screenshot(screenshot) }
+                return if ok { 0 } else { 1 }
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+            runner.invalidate_all()
+        }
+    }
+    if headless { 1 } else { 0 }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.Tasks = std.tasks.PoolTasks, ui.WindowHost } {
+        let config = options() catch { error => { std.sys.Stdio.eprintln(error.message()); return 2 } }
+        let token = if config.cloud { std.sys.Env.var("S2_ACCESS_TOKEN") ?? "" } else { "" }
+        if config.cloud && token.is_empty() { std.sys.Stdio.eprintln("Set S2_ACCESS_TOKEN for cloud mode."); return 2 }
+        let random = std.sys.Random.bytes(8) ?? return 1
+        let id = number(random, 0)
+        let actor = if config.cloud { id } else { (id & 0xfffffffffffffff8) | (config.seat - 1) }
+        let s = Studio.new(config, std.num.max(8u64, actor))
+        let screenshot = std.sys.Env.var("AFTERIMAGE_SCREENSHOT") ?? ""
+        if screenshot.is_empty() { s.width = 670.0; s.height = 607.0 }
+        let jobs = std.sync.Channel.new<Job>(512)
+        let notices = std.sync.Channel.new<Notice>(32)
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move notices)
+        let caller = std.perf.thread_id()
+        scope {
+            let network = fork { worker(token, config, jobs, notices, caller) }
+            defer {
+                notices.close()
+                jobs.close()
+                std.tasks.Task.join_ok(move network)
+            }
+            desktop(mut s, jobs, notices, screenshot)
+        }
+    }
+}

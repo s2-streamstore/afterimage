@@ -1,0 +1,132 @@
+namespace afterimage
+
+priv fn px(size: f32) -> ui.Sizing { ui.Sizing.fixed(size) }
+priv fn primary() -> ui.Color { rgb(0xf6f6fc) }
+priv fn muted() -> ui.Color { rgb(0x969fb7) }
+priv fn subtle() -> ui.Color { rgb(0x626c85) }
+priv fn accent() -> ui.Color { rgb(0x74f3d2) }
+priv fn lavender() -> ui.Color { rgb(0xc4b3ff) }
+priv fn panel() -> ui.Color { rgb(0x181c28) }
+
+priv fn label(mut v: ui.View<Msg>, key: str, text: str, pt: f32, color: ui.Color,
+    face: u8 = 0, align: ui.TextAlign = .Left, width: ui.Sizing = .Hug)
+{
+    let style = v.style(ui.Style { color: .Some(color), font: ui.Font.aligned(pt, face, align), text_trim: .Cap })
+    v.text_box(key, text, width, px(pt + 8.0), style)
+}
+
+priv fn paint_label(mut v: ui.View<Msg>, x: f32, y: f32, w: f32, h: f32, text: str,
+    color: ui.Color, size: f32, face: u8 = 0, align: ui.TextAlign = .Center)
+{
+    let _ = v.paint_text(text, ui.PaintText { at: .{ x, y, w, h }, color, font: ui.Font.aligned(size, face, align), trim_cap: true })
+}
+
+priv fn button(mut v: ui.View<Msg>, key: str, text: str, msg: Msg, w: f32, ink: ui.Color,
+    fill: ui.Color, border: ui.Color = ui.Color.clear(), pt: f32 = 12.5, h: f32 = 30.0)
+{
+    let style = v.style(ui.Style {
+        bg: .Some(fill), color: .Some(ink), font: ui.Font.aligned(pt, 1, .Center),
+        border: .Some(border), border_w: if border.a > 0.0 { 1.0 } else { 0.0 },
+        radius: 7.0, hover_bg: .Some(rgb(0x303648)), pressed_bg: .Some(rgb(0x424962)),
+        text_trim: .Cap, pad: ui.Insets.zero(),
+    })
+    v.button_box(key, text, px(w), px(h), style, msg)
+}
+
+priv fn logo(mut v: ui.View<Msg>) {
+    v.stack("logo", ui.Box { w: px(34.0), h: px(30.0) }) { mut v =>
+        let i: u64 = 0
+        while i < 3 {
+            let color = match i { 0 => tint(4), 1 => tint(3), _ => tint(1) }
+            let x = i.to_f32() * 7.0
+            let y = 9.0 - 4.0 * i.to_f32()
+            rect(mut v, x, y + 8.0, 16.0, 8.0, color, 2.0)
+            rect(mut v, x + 4.0, y + 4.0, 12.0, 12.0, color, 1.0)
+            rect(mut v, x + 8.0, y, 8.0, 16.0, color, 1.0)
+            i += 1
+        }
+        rect(mut v, 22.0, 9.0, 4.0, 4.0, rgb(0x102033))
+        rect(mut v, 26.0, 13.0, 4.0, 4.0, rgb(0x102033))
+    }
+}
+
+priv fn actor_name(actor: u64) -> str {
+    match actor % 8 {
+        0 => "Luma",
+        1 => "Nova",
+        2 => "Vega",
+        3 => "Echo",
+        4 => "Lyra",
+        5 => "Sol",
+        6 => "Mira",
+        _ => "Io",
+    }
+}
+
+priv fn short_name(name: str) -> str {
+    if name.len() <= 16 { return name.clone() }
+    "${name[0..13]}…"
+}
+
+priv fn heading(mut v: ui.View<Msg>, s: Studio) {
+    v.row("heading", ui.Box { h: px(42.0), gap: 9.0, align: .Center }) { mut v =>
+        logo(mut v)
+        label(mut v, "title", "Afterimage", 21.0, primary(), 1)
+        v.spacer("air", .Fill, .Fill)
+        let ink = tint(s.ink)
+        v.stack("persona", ui.Box { w: px(12.0), h: px(12.0) }) { mut v =>
+            rect(mut v, 0.0, 0.0, 12.0, 12.0, ink.scale_alpha(0.24), 6.0)
+            rect(mut v, 3.0, 3.0, 6.0, 6.0, ink, 3.0)
+        }
+        label(mut v, "name", actor_name(s.actor), 13.0, ink, 1)
+        v.spacer("split", px(5.0), .Fill)
+        button(mut v, "rooms", "/  ${short_name(s.room)}  ▾", .Browse,
+            58.0 + std.num.min(16u64, s.room.len()).to_f32() * 8.0, primary(), panel(), rgb(0x2e3446))
+        let branch_color = if s.can_branch() { lavender() } else { subtle() }
+        button(mut v, "branch", "⑂  Branch", .Branch, 94.0, branch_color, rgb(0x252139), rgb(0x43385b))
+    }
+}
+
+priv fn swatch(mut v: ui.View<Msg>, ink: u8, selected: bool) {
+    let color = tint(ink)
+    v.stack("swatch-$ink", ui.Box { w: px(30.0), h: px(32.0) }) { mut v =>
+        if selected {
+            let _ = v.paint_rect(ui.PaintRect {
+                at: .{ x: 0.0, y: 1.0, w: 30.0, h: 30.0 }, radius: 15.0,
+                fill: color.scale_alpha(0.08), border_w: 1.5, border_color: color,
+            })
+        }
+        rect(mut v, 4.0, 5.0, 22.0, 22.0, color, 11.0)
+        if selected { rect(mut v, 12.0, 13.0, 6.0, 6.0, rgb(0x0f111a), 3.0) }
+        v.spacer("choose", .Fill, .Fill)
+        v.on_click(.Ink(ink))
+    }
+}
+
+priv fn tools(mut v: ui.View<Msg>, s: Studio) {
+    v.row("tools", ui.Box { h: px(38.0), gap: 4.0, align: .Center }) { mut v =>
+        let i: u8 = 1
+        while i <= 8 {
+            swatch(mut v, i, s.ink == i && !s.eraser)
+            i += 1
+        }
+        v.spacer("air", .Fill, .Fill)
+        let r: u64 = 0
+        while r < 3 {
+            let active = r == s.radius
+            let d = 4.0 + r.to_f32() * 4.0
+            v.stack("size-$r", ui.Box { w: px(30.0), h: px(30.0) }) { mut v =>
+                if active { rect(mut v, 0.0, 0.0, 30.0, 30.0, rgb(0x292f40), 7.0) }
+                rect(mut v, 15.0 - d / 2.0, 15.0 - d / 2.0, d, d, if active { primary() } else { muted() }, 1.0)
+                v.spacer("choose", .Fill, .Fill)
+                v.on_click(.Size(r))
+            }
+            r += 1
+        }
+        v.spacer("sep", px(6.0), .Fill)
+        button(mut v, "eraser", "Eraser", .Erase, 63.0, if s.eraser { accent() } else { primary() },
+            if s.eraser { rgb(0x133a35) } else { panel() })
+        button(mut v, "clear", if s.clearing { "Clear?" } else { "Clear" }, .Clear, 56.0,
+            if s.clearing { tint(5) } else { muted() }, ui.Color.clear())
+    }
+}

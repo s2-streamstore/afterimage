@@ -1,0 +1,241 @@
+namespace afterimage
+
+// "First light" is drawn using the same lines as a user. The starter room
+// appends the complete scene in one conditional batch at sequence number zero.
+priv struct Sketch {
+    lines: Vec<Line> = [],
+    random: u64 = 831,
+}
+
+priv fn Sketch.roll(mut s: Sketch, bound: u64) -> u64 {
+    s.random = (s.random * 48271) % 2147483647
+    s.random % bound
+}
+
+priv fn Sketch.line(mut s: Sketch, x: u64, y: u64, ex: u64, ey: u64, ink: u8) {
+    s.lines.push(Line { a: .{ x: x.to_u8(), y: y.to_u8() }, b: .{ x: ex.to_u8(), y: ey.to_u8() }, ink })
+}
+
+priv fn Sketch.row(mut s: Sketch, y: u64, left: u64, right: u64, ink: u8) {
+    s.line(left, y, right, y, ink)
+}
+
+priv fn Sketch.star(mut s: Sketch, x: u64, y: u64, ink: u8) {
+    s.line(x, y - 2, x, y + 2, ink)
+    s.row(y, x - 1, x + 1, ink)
+    s.row(y, x, x, 7)
+}
+
+priv fn Sketch.aura(mut s: Sketch, x: u64, y: u64, w: u64, h: u64, ink: u8) {
+    let dy: u64 = 0
+    while dy <= h {
+        let dx = w
+        while dx * dx * h * h + dy * dy * w * w > w * w * h * h { dx -= 1 }
+        s.row(y + dy, x - dx, x + dx, ink)
+        if dy > 0 { s.row(y - dy, x - dx, x + dx, ink) }
+        dy += 1
+    }
+}
+
+priv fn Sketch.sky(mut s: Sketch) {
+    let y: u64 = 0
+    while y <= 43 {
+        let ink: u8 = if y < 7 { 9 } else if y < 14 { 10 } else if y < 21 { 11 }
+            else if y < 27 { 12 } else if y < 33 { 13 } else if y < 38 { 14 } else { 15 }
+        s.row(y, 0, 111, ink)
+        y += 1
+    }
+    // Successive violet and rose rings behind the drop.
+    s.aura(56, 23, 35, 20, 16)
+    s.aura(56, 24, 28, 20, 17)
+    s.aura(56, 24, 22, 19, 18)
+    s.aura(56, 25, 17, 18, 19)
+    s.aura(56, 25, 14, 17, 20)
+    let n: u64 = 0
+    while n < 84 {
+        let x = s.roll(COLS)
+        let h = s.roll(31)
+        let color: u8 = match n % 7 { 0 => 7, 1 => 2, 2 => 3, 3 => 4, _ => 21 }
+        s.row(h, x, x, color)
+        n += 1
+    }
+    s.star(14, 14, 2)
+    s.star(34, 6, 3)
+    s.star(77, 17, 4)
+    s.star(93, 8, 1)
+    s.line(84, 4, 71, 10, 21)
+    s.line(78, 7, 71, 10, 3)
+    s.line(73, 9, 70, 10, 7)
+    s.line(29, 13, 23, 16, 2)
+    s.row(16, 23, 23, 7)
+    s.row(24, 4, 14, 14)
+    s.row(25, 0, 23, 14)
+    s.row(26, 7, 19, 15)
+    s.row(29, 20, 38, 14)
+    s.row(30, 14, 28, 15)
+    s.row(25, 79, 100, 14)
+    s.row(23, 92, 101, 13)
+    s.row(24, 87, 111, 14)
+    s.row(26, 81, 91, 15)
+}
+
+priv fn Sketch.mountain(mut s: Sketch, side: u64, x: u64, y: u64, width: u64, height: u64, ink: u8, glow: u8) {
+    let j: u64 = 0
+    while j <= height {
+        let reach = j * width / height
+        let a = std.num.max(x, reach) - reach
+        let b = std.num.min(111, x + reach)
+        s.row(y + j, a, b, ink)
+        if j < height / 2 {
+            if side == 0 { s.row(y + j, std.num.max(a, b - j / 3), b, glow) }
+            else { s.row(y + j, a, std.num.min(a + j / 3, b), glow) }
+        }
+        j += 1
+    }
+}
+
+priv fn Sketch.pine(mut s: Sketch, x: u64, base: u64, h: u64, ink: u8) {
+    s.line(x, base - h, x, base, ink)
+    let k: u64 = 3
+    while k < h {
+        let r = 1 + k / 5
+        let y = base - h + k
+        s.line(x, y - 2, std.num.max(r, x) - r, y + 1, ink)
+        s.line(x, y - 2, std.num.min(x + r, 111), y + 1, ink)
+        s.row(y, std.num.max(x, r) - r, std.num.min(x + r, 111), ink)
+        k += 3
+    }
+}
+
+priv fn Sketch.shore(mut s: Sketch) {
+    s.mountain(0, 29, 31, 20, 12, 22, 15)
+    s.mountain(1, 84, 30, 20, 13, 22, 15)
+    s.mountain(0, 13, 27, 20, 16, 23, 14)
+    s.mountain(1, 101, 28, 21, 15, 23, 14)
+    s.mountain(0, 2, 32, 27, 11, 24, 13)
+    s.mountain(1, 110, 34, 30, 9, 24, 13)
+    let n: u64 = 0
+    while n < 12 {
+        let x = 3 * n
+        let h = 3 + (11 - n) / 2 + s.roll(4)
+        s.pine(x, 44, h, 25)
+        s.pine(111 - x, 44, h + 1, 25)
+        n += 1
+    }
+    s.row(43, 0, 39, 25)
+    s.row(43, 74, 111, 25)
+    s.row(44, 0, 30, 25)
+    s.row(44, 81, 111, 25)
+}
+
+priv fn Sketch.water(mut s: Sketch) {
+    let y: u64 = 44
+    while y < ROWS {
+        let ink: u8 = if y < 46 { 21 } else if y < 50 { 26 } else if y < 56 { 27 } else { 28 }
+        s.row(y, 0, 111, ink)
+        let radius = 22 - (y - 43) / 2
+        s.row(y, 56 - radius, 56 + radius, if y < 52 { 29 } else { 30 })
+        y += 1
+    }
+    let n: u64 = 0
+    while n < 84 {
+        let x = s.roll(109)
+        let h = 45 + s.roll(19)
+        let w = s.roll(11)
+        let ink: u8 = match n % 7 { 0 => 2, 1 => 21, 2 => 12, 3 => 23, _ => 25 }
+        s.row(h, x, std.num.min(111, x + w), ink)
+        n += 1
+    }
+    y = 44
+    while y < ROWS {
+        let x = 55 + s.roll(5)
+        let w = 3 + s.roll(6)
+        s.row(y, x - w, x + w, if y % 2 == 0 { 37 } else { 38 })
+        if y % 3 != 0 { s.row(y, x - w / 2, x + w / 3, if y < 50 { 40 } else { 4 }) }
+        y += 1
+    }
+    // Concentric ripples, broken at their brightest highlights.
+    s.row(45, 46, 67, 7)
+    s.row(46, 39, 50, 4)
+    s.row(46, 64, 74, 4)
+    s.row(47, 36, 39, 7)
+    s.row(47, 74, 78, 4)
+    s.row(48, 39, 46, 39)
+    s.row(48, 68, 74, 7)
+    s.row(49, 46, 66, 40)
+    s.row(49, 52, 61, 7)
+    s.row(48, 17, 32, 2)
+    s.row(48, 83, 93, 2)
+    s.row(49, 12, 17, 1)
+    s.row(50, 15, 24, 2)
+    s.row(50, 85, 98, 1)
+    s.row(51, 24, 36, 3)
+    s.row(51, 76, 85, 3)
+    s.row(52, 36, 53, 4)
+    s.row(52, 56, 77, 4)
+    s.row(56, 16, 33, 2)
+    s.row(57, 32, 46, 3)
+    s.row(57, 65, 83, 3)
+    s.row(58, 46, 62, 4)
+    s.row(58, 48, 56, 7)
+    s.row(59, 85, 101, 2)
+    s.row(62, 26, 48, 21)
+    s.row(62, 61, 77, 21)
+    s.row(63, 41, 67, 37)
+}
+
+priv fn Sketch.drop(mut s: Sketch) {
+    let profile: Vec<u64> = [
+        0, 0, 1, 1, 2, 2, 3, 3, 4, 5, 5, 6, 7, 7, 8,
+        9, 9, 10, 10, 11, 11, 11, 11, 11, 10, 10, 9, 8, 7, 5, 3,
+    ]
+    let i: u64 = 0
+    for radius in profile {
+        let y = i + 8
+        let l = 56 - radius
+        let r = 56 + radius
+        s.row(y, l, r, if i < 10 { 40 } else { 39 })
+        if radius > 0 { s.row(y, l + 1, r - 1, if i < 24 { 5 } else { 36 }) }
+        if radius > 2 { s.row(y, l + 2, r - 2, if i < 21 { 34 } else { 35 }) }
+        if radius > 4 && i > 11 { s.row(y, 57, r - 2, if i < 18 { 35 } else { 36 }) }
+        if radius > 7 && i > 14 { s.row(y, r - 4, r - 2, 33) }
+        i += 1
+    }
+    s.line(56, 8, 56, 12, 7)
+    s.line(55, 12, 50, 20, 7)
+    s.line(51, 20, 48, 24, 40)
+    s.line(48, 25, 48, 29, 7)
+    s.line(49, 23, 49, 27, 7)
+    s.line(47, 26, 47, 29, 40)
+    s.line(49, 31, 50, 32, 40)
+    s.row(34, 53, 60, 38)
+    s.row(35, 52, 62, 39)
+    s.row(36, 52, 60, 40)
+    s.row(37, 54, 58, 7)
+    s.row(33, 62, 64, 4)
+    s.line(61, 35, 65, 31, 4)
+    s.line(61, 18, 66, 26, 40)
+    s.line(67, 27, 67, 30, 7)
+    s.star(49, 23, 40)
+    s.star(70, 34, 39)
+    s.star(41, 18, 40)
+    s.star(32, 42, 3)
+}
+
+priv fn opening() -> Vec<Line> {
+    let scene = Sketch {}
+    scene.sky()
+    scene.water()
+    scene.shore()
+    scene.drop()
+    move scene.lines
+}
+
+test "opening fits one S2 batch and contains only valid brush strokes" {
+    let lines = opening()
+    assert lines.len() > 0 && lines.len() <= s2.records.MAX_BATCH_RECORDS
+    for line in lines {
+        assert line.a.x.to_u64() < COLS && line.b.x.to_u64() < COLS && line.a.y.to_u64() < ROWS && line.b.y.to_u64() < ROWS
+        assert line.ink.to_u64() < INKS
+    }
+}

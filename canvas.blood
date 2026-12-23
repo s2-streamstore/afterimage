@@ -1,0 +1,171 @@
+namespace afterimage
+
+// A checkpoint stores one palette index per cell. These dimensions and the
+// palette order are part of the v1 wire format, independent of window size.
+priv const COLS: u64 = 112
+priv const ROWS: u64 = 64
+priv const CELLS: u64 = COLS * ROWS
+priv const INKS: u64 = 48
+priv const INTERVAL: u64 = 128
+
+@derive(Copy, Eq)
+priv struct Cell {
+    x: u8,
+    y: u8,
+}
+
+@derive(Copy, Eq)
+priv struct Line {
+    a: Cell,
+    b: Cell,
+    ink: u8,
+    radius: u64 = 0,
+}
+
+@derive(Copy, Eq)
+priv enum Mark {
+    Paint(Line),
+    Clear,
+}
+
+priv fn blank() -> Vec<u8> {
+    Vec.filled<u8>(CELLS, 0)
+}
+
+priv fn dab(mut pixels: Vec<u8>, x: u64, y: u64, ink: u8, r: u64) {
+    let left = std.num.max(x, r) - r
+    let right = std.num.min(COLS - 1, x + r)
+    let bottom = std.num.min(ROWS - 1, y + r)
+    let row = std.num.max(y, r) - r
+    while row <= bottom {
+        let col = left
+        while col <= right {
+            pixels[row * COLS + col] = ink
+            col += 1
+        }
+        row += 1
+    }
+}
+
+// Integer rasterization keeps a saved stroke identical across display scales.
+priv fn paint(mut pixels: Vec<u8>, line: Line) {
+    let x = line.a.x.to_i64()
+    let y = line.a.y.to_i64()
+    let tx = line.b.x.to_i64()
+    let ty = line.b.y.to_i64()
+    let dx = if x < tx { tx - x } else { x - tx }
+    let dy = if y < ty { y - ty } else { ty - y }
+    let sx: i64 = if x < tx { 1 } else { -1 }
+    let sy: i64 = if y < ty { 1 } else { -1 }
+    let error = dx + dy
+    loop {
+        dab(mut pixels, x.to_u64(), y.to_u64(), line.ink, line.radius)
+        if x == tx && y == ty { break }
+        let twice = error * 2
+        if twice >= dy { error += dy; x += sx }
+        if twice <= dx { error += dx; y += sy }
+    }
+}
+
+priv fn apply(mut pixels: Vec<u8>, mark: Mark) {
+    match mark {
+        .Paint(line) => paint(mut pixels, line),
+        .Clear => pixels = blank(),
+    }
+}
+
+@derive(Copy)
+priv struct Frame {
+    seq: u64,
+    timestamp: u64,
+    at_ms: u64,
+    mark: Mark,
+}
+
+pub struct Timeline {
+    pixels: Vec<u8>,
+    frames: Vec<Frame> = [],
+    // Index n holds the image immediately after n * INTERVAL marks.
+    checkpoints: Vec<Vec<u8>>,
+    base_seq: u64,
+}
+
+pub fn Timeline.new(move base: Vec<u8>, base_seq: u64 = 0) -> Timeline {
+    Timeline { pixels: base.clone(), checkpoints: [move base], base_seq }
+}
+
+pub fn Timeline.append(mut t: Timeline, seq: u64, timestamp: u64, mark: Mark) {
+    let at_ms: u64 = 40
+    if !t.frames.is_empty() {
+        let prior = t.frames[t.frames.len() - 1]
+        // A single batch may share a timestamp. Keep those marks visible, and
+        // compress long pauses so a replay never stalls on an overnight gap.
+        let elapsed = std.num.max(timestamp, prior.timestamp) - prior.timestamp
+        at_ms = prior.at_ms + std.num.clamp(elapsed, 28, 900)
+    }
+    t.frames.push(Frame { seq, timestamp, at_ms, mark })
+    apply(mut t.pixels, mark)
+    if t.frames.len() % INTERVAL == 0 { t.checkpoints.push(t.pixels.clone()) }
+}
+
+pub fn Timeline.at(t: Timeline, count: u64) -> Vec<u8> {
+    let end = std.num.min(count, t.frames.len())
+    if end == t.frames.len() { return t.pixels.clone() }
+    let slot = end / INTERVAL
+    let pixels = t.checkpoints[slot].clone()
+    let i = slot * INTERVAL
+    while i < end {
+        apply(mut pixels, t.frames[i].mark)
+        i += 1
+    }
+    pixels
+}
+
+// Parent positions are exclusive S2 sequence numbers. Cursor records consume
+// sequence numbers but never become a step in the drawing's history.
+pub fn Timeline.position(t: Timeline, count: u64) -> u64 {
+    if count == 0 { return t.base_seq }
+    t.frames[count - 1].seq + 1
+}
+
+pub fn Timeline.time_ms(t: Timeline, count: u64) -> u64 {
+    if count == 0 { return 0 }
+    t.frames[count - 1].at_ms
+}
+
+pub fn Timeline.count_at(t: Timeline, ms: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = t.frames.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if t.frames[mid].at_ms <= ms { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+test "canvas clips broad brushes and connects sparse pointer samples" {
+    let pixels = blank()
+    paint(mut pixels, Line { a: .{ x: 0, y: 0 }, b: .{ x: 0, y: 0 }, radius: 2, ink: 7 })
+    assert pixels[0] == 7 && pixels[COLS * 2 + 2] == 7 && pixels[3] == 0
+    paint(mut pixels, Line { a: .{ x: 111, y: 63 }, b: .{ x: 0, y: 0 }, ink: 2 })
+    let seen: u64 = 0
+    for p in pixels { if p == 2 { seen += 1 } }
+    assert seen == COLS
+    assert pixels[0] == 2 && pixels[CELLS - 1] == 2
+}
+
+test "timeline seeks through checkpoints and preserves original S2 positions" {
+    let t = Timeline.new(blank(), 1)
+    let i: u64 = 0
+    while i < 300 {
+        let point = Cell { x: (i % COLS).to_u8(), y: (i / COLS).to_u8() }
+        t.append(i * 2 + 1, 500, .Paint(Line { a: point, b: point, ink: 1 }))
+        i += 1
+    }
+    t.append(605, 50000, .Clear)
+    assert t.position(0) == 1 && t.position(300) == 600
+    assert t.at(0)[0] == 0 && t.at(127)[127] == 0 && t.at(128)[127] == 1
+    assert t.at(129)[128] == 1 && t.at(300)[299] == 1 && t.at(301)[0] == 0
+    assert t.count_at(0) == 0 && t.count_at(t.time_ms(129)) == 129
+    assert t.time_ms(301) - t.time_ms(300) == 900
+}

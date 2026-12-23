@@ -1,0 +1,140 @@
+namespace afterimage
+
+// Native events use sixteenths of a point. These tests drive the same hit
+// targets and captured drags as the desktop window, without OS automation.
+priv fn post(mut r: ui.app.Runner<u64, Msg>, mut s: Studio, kind: u32, x: i32, y: i32)
+    needs { ui.WindowHost }
+{
+    let sent = false
+    let found = r.with_window(1) { mut w => sent = w.post_event(kind, 0, x * 16, y * 16) }
+    assert found && sent
+    assert r.next(mut s, shell, draw, on)
+}
+
+priv fn click(mut r: ui.app.Runner<u64, Msg>, mut s: Studio, x: i32, y: i32)
+    needs { ui.WindowHost }
+{
+    post(mut r, mut s, ui.engine.EV_MOVE, x, y)
+    post(mut r, mut s, ui.engine.EV_DOWN, x, y)
+    post(mut r, mut s, ui.engine.EV_UP, x, y)
+}
+
+test "native canvas, ink tray, transport and room picker respond to pointer input" {
+    provide { ui.WindowHost } {
+        let r = ui.app.Runner.open_headless<u64, Msg>()
+        defer r.close()
+        let config = Options { basin: "test-room", room: "main", seed: false, cloud: false, seat: 1, port: 8707 }
+        let s = Studio.new(config, 8)
+        s.notice(.Joined { room: "main", tail: 0 })
+        assert r.next(mut s, shell, draw, on)
+        click(mut r, mut s, 137, 476)
+        assert s.ink == 4
+        click(mut r, mut s, 514, 476)
+        assert s.radius == 1
+        post(mut r, mut s, ui.engine.EV_DOWN, 80, 100)
+        post(mut r, mut s, ui.engine.EV_MOVE, 160, 140)
+        post(mut r, mut s, ui.engine.EV_UP, 160, 140)
+        assert s.down.is_none() && s.board.pending.len() == 2
+        assert s.board.pending[0].action is .Draw(.Paint(line)) && line.ink == 4 && line.radius == 1
+        assert s.board.pending[1].action is .Draw(.Paint(drag)) && drag.a != drag.b
+        let a = s.board.pending[0]
+        let b = s.board.pending[1]
+        s.notice(.Records(s2.proto.ReadBatch { records: [
+            sample_event(8, a.id, 0, a.action), sample_event(8, b.id, 1, b.action),
+        ], tail: .None }))
+        click(mut r, mut s, 80, 566)
+        assert s.board.mode is .Paused && s.board.count == 0 && !s.scrubbing
+        click(mut r, mut s, 150, 120)
+        assert s.board.pending.is_empty()
+        click(mut r, mut s, 52, 525)
+        assert s.board.mode is .Playing
+        click(mut r, mut s, 100, 525)
+        assert s.speed == 16
+        click(mut r, mut s, 650, 529)
+        assert s.board.mode is .Live
+        click(mut r, mut s, 544, 32)
+        assert s.browse && s.listing
+        s.notice(.Rooms(["main", "other"]))
+        r.invalidate_all()
+        assert r.next(mut s, shell, draw, on)
+        click(mut r, mut s, 360, 218)
+        assert s.switching && s.outgoing[s.outgoing.len() - 1] is .Enter("other")
+    }
+}
+
+priv fn stroke_input(mut r: ui.app.Runner<u64, Msg>, mut s: Studio, points: [Cell])
+    needs { ui.WindowHost }
+{
+    let i: u64 = 0
+    while i < points.len() {
+        let x = 20 + (points[i].x.to_i32() * 680 + 340) / 112
+        let y = 60 + (points[i].y.to_i32() * 389 + 194) / 64
+        post(mut r, mut s, if i == 0 { ui.engine.EV_DOWN } else { ui.engine.EV_MOVE }, x, y)
+        if i + 1 == points.len() { post(mut r, mut s, ui.engine.EV_UP, x, y) }
+        i += 1
+    }
+}
+
+priv fn capture(mut r: ui.app.Runner<u64, Msg>, mut s: Studio, name: str) needs { ui.WindowHost, std.sys.Env } {
+    r.invalidate_all()
+    assert r.next(mut s, shell, draw, on)
+    if std.sys.Env.var("AFTERIMAGE_CAPTURE_DIR") is .Some(dir) {
+        let ok = false
+        let _ = r.with_window(1) { mut window => ok = window.screenshot("$dir/$name.png") }
+        assert ok
+    }
+}
+
+priv fn draw_together(config: Options, move x: Board, move y: Board, a: std.sync.Channel<Job>,
+    b: std.sync.Channel<Job>, left: std.sync.Channel<Notice>, right: std.sync.Channel<Notice>)
+    needs { ui.WindowHost, std.sys.Clock, std.sys.Env } fails { s2.errors.S2Error }
+{
+    let first = ui.app.Runner.open_headless<u64, Msg>()
+    let second = ui.app.Runner.open_headless<u64, Msg>()
+    defer first.close()
+    defer second.close()
+    first.font(1, "Avenir Next", 7)
+    first.font(2, "Menlo", 4)
+    second.font(1, "Avenir Next", 7)
+    second.font(2, "Menlo", 4)
+    let one = Studio.new(config, 8)
+    let two = Studio.new(config, 9)
+    one.switching = false
+    two.switching = false
+    one.board = move x
+    two.board = move y
+    two.ink = 4
+    let start = std.sys.Clock.now() / 1_000_000
+    one.advance(start)
+    two.advance(start)
+    assert first.next(mut one, shell, draw, on) && second.next(mut two, shell, draw, on)
+    stroke_input(mut first, mut one, [
+        .{ x: 18, y: 22 }, .{ x: 20, y: 21 }, .{ x: 21, y: 18 }, .{ x: 22, y: 21 },
+        .{ x: 24, y: 22 }, .{ x: 22, y: 23 }, .{ x: 21, y: 26 }, .{ x: 20, y: 23 }, .{ x: 18, y: 22 },
+    ])
+    stroke_input(mut second, mut two, [
+        .{ x: 90, y: 20 }, .{ x: 86, y: 16 }, .{ x: 86, y: 14 }, .{ x: 87, y: 13 },
+        .{ x: 89, y: 13 }, .{ x: 90, y: 14 }, .{ x: 91, y: 13 }, .{ x: 93, y: 13 },
+        .{ x: 94, y: 14 }, .{ x: 94, y: 16 }, .{ x: 90, y: 20 },
+    ])
+    check(!one.board.pending.is_empty() && !two.board.pending.is_empty(), "no ink from native pointer events")?
+    let target = one.board.next + one.board.pending.len() + two.board.pending.len()
+    loop {
+        let now = std.sys.Clock.now() / 1_000_000
+        if now > start + 10000 { fail s2.errors.validation("native", "timed out waiting for echoes or acknowledgments") }
+        one.advance(now)
+        two.advance(now)
+        pump(mut one, a, left)
+        pump(mut two, b, right)
+        if one.board.next >= target && two.board.next >= target && one.ack_us.is_some() && two.ack_us.is_some() &&
+            one.board.pending.is_empty() && two.board.pending.is_empty() && now >= start + 1000 { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    check(one.board.history.pixels == two.board.history.pixels, "native frames diverged")?
+    check(one.board.history.pixels[20 * COLS + 90] == 4 && two.board.history.pixels[22 * COLS + 18] == 1,
+        "missing peer strokes")?
+    capture(mut first, mut one, "afterimage")
+    click(mut second, mut two, 415, 566)
+    check(two.board.mode is .Paused && two.board.lag() > 0, "native rewind did not move to a historical checkpoint")?
+    capture(mut second, mut two, "rewind")
+}

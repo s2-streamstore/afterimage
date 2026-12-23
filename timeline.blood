@@ -1,0 +1,115 @@
+namespace afterimage
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+priv fn clock_label(ms: u64) -> str { "${two(ms / 60000)}:${two(ms / 1000 % 60)}.${two(ms / 10 % 100)}" }
+
+priv fn effort(mark: Mark) -> u64 {
+    match mark {
+        .Clear => COLS,
+        .Paint(line) => {
+            let dx = std.num.max(line.a.x, line.b.x) - std.num.min(line.a.x, line.b.x)
+            let dy = std.num.max(line.a.y, line.b.y) - std.num.min(line.a.y, line.b.y)
+            (1 + std.num.max(dx, dy).to_u64()) * (1 + line.radius * 2)
+        },
+    }
+}
+
+// Each bar measures brush travel in a slice of replay time. Long periods
+// without input remain gaps. A square root keeps the smallest strokes visible.
+priv fn waveform(mut v: ui.View<Msg>, b: Board, width: f32) {
+    let n = std.num.max(1u64, (width / 4.0).to_u64())
+    let values = Vec.filled<u64>(n, 0)
+    let duration = std.num.max(1u64, b.history.time_ms(b.history.frames.len()))
+    let max: u64 = 1
+    for frame in b.history.frames {
+        let i = std.num.min(frame.at_ms * n / duration, n - 1)
+        values[i] += effort(frame.mark)
+        max = std.num.max(max, values[i])
+    }
+    let fraction = if b.mode is .Live { 1.0f32 } else { b.play_ms.to_f32() / duration.to_f32() }
+    let at = std.num.clamp(fraction * width, 1.0, width - 1.0)
+    let step = width / n.to_f32()
+    let i: u64 = 0
+    while i < n {
+        let amount = (values[i].to_f32() / max.to_f32()).sqrt()
+        let h = if amount > 0.0 { 4.0 + amount * 24.0 } else { 2.0 }
+        let x = i.to_f32() * step
+        let color = if x > at { rgb(0x3e425e) }
+            else { rgb(0x9984ff).mix_srgb(accent(), x / width) }
+        rect(mut v, x, 18.0 - h * 0.5, 2.5, h, color, 1.0)
+        i += 1
+    }
+    rect(mut v, at - 1.0, 1.0, 2.0, 34.0, primary(), 1.0)
+    rect(mut v, at - 3.0, 0.0, 6.0, 5.0, primary(), 1.5)
+}
+
+priv fn fraction(e: ui.InputEvent) -> u64 {
+    (std.num.clamp(e.x / std.num.max(1.0f32, e.rect.w), 0.0, 1.0) * 10000.0).round().to_u64()
+}
+
+priv fn transport(mut v: ui.View<Msg>, s: Studio, width: f32) {
+    let style = v.style(ui.Style { bg: .Some(panel()), radius: 12.0, border_w: 1.0, border: .Some(rgb(0x282d3e)) })
+    let b = s.board.mode
+    let total = s.board.history.frames.len()
+    let duration = s.board.history.time_ms(total)
+    let label_time = clock_label(s.board.play_ms)
+    let text = if b is .Live { "$total strokes" } else { "${s.board.count} / $total strokes" }
+    v.col("player", ui.Box { h: px(91.0), style, pad: ui.Insets.xy(13.0, 9.0), gap: 7.0 }) { mut v =>
+        v.row("actions", ui.Box { h: px(30.0), gap: 8.0, align: .Center }) { mut v =>
+            let playing = b is .Playing
+            button(mut v, "play", if playing { "Ⅱ" } else { "▶" }, .Play, 34.0, primary(), rgb(0x363c50))
+            button(mut v, "speed", "${s.speed}×", .Speed, 48.0, lavender(), rgb(0x2b2c42))
+            v.spacer("space", px(2.0), .Fill)
+            label(mut v, "at", label_time, 13.0, primary(), 2)
+            if width > 590.0 {
+                label(mut v, "total", "/  ${clock_label(duration)}", 12.0, muted(), 2)
+            }
+            v.spacer("grow", .Fill, .Fill)
+            label(mut v, "count", text, 12.0, muted(), 1)
+            v.spacer("gap", px(2.0), .Fill)
+            let active = b is .Live && s.ready()
+            button(mut v, "live", if active { "●  LIVE" } else { "Go live" }, .Live, 70.0,
+                if active { accent() } else { primary() }, if active { rgb(0x143b36) } else { rgb(0x554896) },
+                ui.Color.clear(), 11.5, 27.0)
+        }
+        v.stack("wave", ui.Box { h: px(36.0) }) { mut v => waveform(mut v, s.board, width - 26.0) }
+        v.on_input { move e =>
+            match e.kind {
+                .Down { button: .Left, .. } => .Send(Msg.SeekDown(fraction(e))),
+                .Move => .Send(Msg.SeekMove(fraction(e))),
+                .Up { .. } | .Cancel => .Send(Msg.SeekUp),
+                _ => .Pass,
+            }
+        }
+    }
+}
+
+priv fn latency(ack: Option<u64>) -> str {
+    let .Some(us) = ack else { return "—" }
+    if us >= 100000 { return "${us / 1000} ms" }
+    "${us / 1000}.${us / 100 % 10} ms"
+}
+
+priv fn footer(mut v: ui.View<Msg>, s: Studio, width: f32) {
+    let write = if s.board.pending.is_empty() { "" } else { "${s.board.pending.len()} sending" }
+    let status = if s.switching { "Joining…" } else if !s.offline.is_empty() { "Offline" }
+        else if s.board.next < s.board.initial_tail { "Loading…" } else if s.busy { "Queue full" }
+        else if s.board.ignored > 0 { "${s.board.ignored} skipped" } else if s.cloud { "S2 Cloud" } else { "S2 Lite" }
+    let dot = if s.ready() && !s.busy && s.board.ignored == 0 { accent() } else { tint(6) }
+    v.row("stats", ui.Box { h: px(24.0), gap: 7.0, align: .Center }) { mut v =>
+        label(mut v, "light", "●", 10.0, dot)
+        label(mut v, "status", status, 11.5, muted(), 1)
+        v.spacer("grow", .Fill, .Fill)
+        if !write.is_empty() { label(mut v, "write", write, 11.0, lavender()) }
+        if width >= 626.0 { label(mut v, "seq", "#${s.board.position()}", 11.0, muted(), 2) }
+        v.spacer("before-ack", px(5.0), .Fill)
+        label(mut v, "ack", "ACK", 10.0, subtle(), 1)
+        label(mut v, "latency", latency(s.ack_us), 11.0, primary(), 2)
+        v.spacer("before-rate", px(5.0), .Fill)
+        label(mut v, "rate", "IN", 10.0, subtle(), 1)
+        label(mut v, "throughput", "${s.rate} rec/s", 11.0, primary(), 2)
+        v.spacer("before-lag", px(5.0), .Fill)
+        label(mut v, "lag", "LAG", 10.0, subtle(), 1)
+        label(mut v, "behind", "${s.board.lag()}", 11.0, if s.board.lag() > 0 { tint(6) } else { primary() }, 2)
+    }
+}

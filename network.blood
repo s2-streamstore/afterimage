@@ -1,0 +1,154 @@
+namespace afterimage
+
+// Only the network task touches S2. Both windows run this same code with
+// independent credentials, sessions, and process-local command queues.
+priv enum Job {
+    Write(Stroke),
+    Browse,
+    Enter(str),
+    Branch { parent: Origin, pixels: Vec<u8> },
+}
+
+priv enum Notice {
+    Joined { room: str, tail: u64 },
+    Records(s2.proto.ReadBatch),
+    Tail(u64),
+    Ack { id: u64, seq: u64, micros: u64 },
+    Rooms(Vec<str>),
+    Unlisted,
+    Offline(str),
+}
+
+@derive(Copy)
+priv struct Sent {
+    ticket: u64,
+    id: u64,
+    start: u64,
+}
+
+priv fn reason(error: s2.errors.S2Error) -> str {
+    // Server-supplied error text and HTTP headers never enter the UI or logs.
+    if error.server_error() is .Some(server) { return "S2 HTTP ${server.status}" }
+    error.kind()
+}
+
+priv fn exchange(basin: s2.S2Basin, stream: s2.S2Stream, writer: s2.ScopedProducer,
+    jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) -> Option<Job>
+    needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup }
+    fails { s2.errors.S2Error }
+{
+    let reader = stream.read_session(s2.read_session.Query.from_seq_num(0))?
+    defer s2.LiveReadSession.release(move reader)
+    let pending: Vec<Sent> = []
+    let next: u64 = 0
+    loop {
+        // Neither a busy pointer nor a backlog of history can starve the
+        // other direction. The producer worker progresses while we read.
+        let sent: u64 = 0
+        while sent < 64 && pending.len() < 256 {
+            let available = jobs.try_recv()
+            if available is .Err(.Closed) { return .None }
+            let .Some(job) = available.ok() else { break }
+            match move job {
+                .Write(stroke) => {
+                    let start = std.sys.Clock.now()
+                    let ticket = writer.submit(s2.records.AppendRecord.new(stroke.encode())?)?
+                    pending.push(Sent { ticket, id: stroke.id, start })
+                },
+                .Browse => {
+                    let result = try discover(basin)
+                    let _ = match move result {
+                        .Ok(names) => notices.send(.Rooms(move names)),
+                        .Err(_) => notices.send(.Unlisted),
+                    }
+                },
+                .Enter(name) => return .Some(.Enter(name.clone())),
+                .Branch { parent, pixels } => return .Some(.Branch { parent: parent.clone(), pixels: pixels.clone() }),
+            }
+            sent += 1
+        }
+
+        while !pending.is_empty() {
+            let first = pending[0]
+            let .Some(ack) = writer.try_wait(first.ticket)? else { break }
+            let micros = (std.sys.Clock.now() - first.start) / 1000
+            let _ = writer.forget(first.ticket)
+            let _ = notices.send(.Ack { id: first.id, seq: ack.seq_num, micros })
+            pending.drop_front(1)
+        }
+        let poll = reader.poll_batch_event(if pending.is_empty() { 10 } else { 3 })?
+        match move poll {
+            .Pending => (),
+            .Ready(.Heartbeat(tail)) => { let _ = notices.send(.Tail(tail.seq_num)) },
+            .Ready(.Batch(batch)) => {
+                for record in batch.records {
+                    if record.position.seq_num != next {
+                        fail s2.errors.validation("history", "the stream has a gap")
+                    }
+                    next += 1
+                }
+                let _ = notices.send(.Records(move batch))
+            },
+            .Done => fail s2.errors.validation("history", "unexpected end of follow session"),
+        }
+    }
+}
+
+priv fn follow(client: s2.S2Client, config: Options, initial: str, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>)
+    needs { std.tasks.Tasks, http.Client, std.sys.Clock, std.sys.Random,
+        std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup } fails { s2.errors.S2Error }
+{
+    if !config.cloud { local_basin(client, config.basin)? }
+    let basin = client.basin(config.basin)?
+    defer s2.S2Basin.release(move basin)
+    let room = initial.clone()
+    loop {
+        let (stream, tail) = join_room(basin, room, config.seed && room == config.room)?
+        defer s2.S2Stream.release(move stream)
+        let _ = notices.send(.Joined { room: room.clone(), tail })
+        let settings = s2.append_session.Config { retry: .{ append_retry_policy: .NoSideEffects } }
+        let change = stream.with_producer(.{ linger: 0.008 }, .Some(settings)) { writer =>
+            exchange(basin, stream, writer, jobs, notices)?
+        }?
+        // Scope exit drains every accepted write before leaving this room.
+        match move change {
+            .Some(.Branch { parent, pixels }) => room = branch_room(basin, parent, pixels)?,
+            .Some(.Enter(name)) => room = move name,
+            _ => return,
+        }
+    }
+}
+
+priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>, caller: u64)
+    needs { std.tasks.Tasks, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio,
+        std.sys.Net, std.sys.Poll, std.sys.TlsRoots }
+{
+    if std.perf.thread_id() == caller {
+        let _ = notices.send(.Offline("Task pool unavailable"))
+        return
+    }
+    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {
+        allow_http: !config.cloud, allow_private_ips: !config.cloud,
+    }) } {
+        let client = connect(config, token) catch { e => { let _ = notices.send(.Offline(reason(e))); return } }
+        defer {
+            client.close()
+            s2.S2Client.release(move client)
+        }
+        let room = config.room.clone()
+        loop {
+            let result = try follow(client, config, room, jobs, notices)
+            if result is .Err(error) {
+                let text = reason(error)
+                std.sys.Stdio.eprintln("Afterimage disconnected ($text)")
+                if notices.send(.Offline(move text)).is_err() { return }
+            } else { return }
+            // No automatic resubmission after an uncertain append. Rejoin and
+            // rebuild from the stream when the user chooses to reconnect.
+            loop {
+                let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+                if move job is .Enter(name) { room = move name; break }
+            }
+        }
+    }
+}
