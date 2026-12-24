@@ -10,7 +10,7 @@ Package {
             name: "s2"
             source: .Git {
                 url: "https://github.com/s2-streamstore/s2-sdk-blood.git"
-                rev: "2712fd26205cf2c3665d9416be99abd32655b63b"
+                rev: "60b4d933fb75bd4fa30db300743111875eff381d"
                 path: "sdk"
             }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]

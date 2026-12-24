@@ -144,7 +144,7 @@ test "two independent clients share live strokes and reopen an isolated historic
             let suffix = if phase.is_empty() { s2.transport.request_token()? } else { "restart" }
             let config = Options { basin: "ai-test-$suffix", room: "main", seat: 1, cloud: false, seed: true, port }
             defer {
-                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) } {
                     if phase.is_empty() && (try connect(config)).ok() is .Some(client) {
                         defer s2.S2Client.release(move client)
                         client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) }
@@ -152,7 +152,7 @@ test "two independent clients share live strokes and reopen an isolated historic
                 }
             }
             if phase == "recover" {
-                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) } {
                     recover(config) catch { e => { std.sys.Stdio.eprintln(e.message()); fail e } }
                 }
             } else {
@@ -166,7 +166,7 @@ test "two independent clients share live strokes and reopen an isolated historic
 
 test "closing with both queues full drains every visible mark to Lite" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, http.DnsLookup,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+        http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) }
     {
         let port = std.sys.Env.var("AFTERIMAGE_TEST_PORT")
         let suffix = s2.transport.request_token()?
