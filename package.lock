@@ -31,9 +31,10 @@ Lock {
     LockedDep {
       name: "s2"
       url: "https://github.com/s2-streamstore/s2-sdk-blood.git"
-      version: "0.2.0"
-      commit: "f7091d9a54c0bc0f4dc0d39232b970447bad5a90"
-      hash: "blake3:2c037f1ff58e6bc120eb5dd69e981095474a94983985b4d81d7982a6b5a736f2"
+      version: "0.3.0"
+      ref: "refs/tags/v0.3.0"
+      commit: "1fd590d56d5d573e906aefad46684c1a93adb829"
+      hash: "blake3:71a49e27801657a7607ed5b64cef3a4f738d4b05a4148372dc6dbe03725066e0"
       path: "sdk"
       deps: ["http", "proto"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]
