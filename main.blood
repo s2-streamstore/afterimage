@@ -56,6 +56,18 @@ priv fn pump(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Chann
     let sent: u64 = 0
     while sent < s.outgoing.len() && jobs.try_send(s.outgoing[sent].clone()).is_ok() { sent += 1 }
     if sent > 0 { s.outgoing.drop_front(sent) }
+    if s.switching && jobs.is_closed() { s.notice(.Offline("Restart the app to reconnect")) }
+}
+
+// The network task can block sending notices while the UI queue is full.
+// Release that pressure first, then hand off the remaining jobs in order.
+priv fn finish_jobs(s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) -> bool {
+    notices.close()
+    defer jobs.close()
+    for job in s.outgoing {
+        if jobs.send(job.clone()).is_err() { return false }
+    }
+    true
 }
 
 priv fn desktop(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>, screenshot: str) -> u8
@@ -105,12 +117,14 @@ pub fn main() -> u8 {
         let caller = std.perf.thread_id()
         scope {
             let network = fork { worker(token, config, jobs, notices, caller) }
-            defer {
-                notices.close()
-                jobs.close()
-                std.tasks.Task.join_ok(move network)
+            let status = desktop(mut s, jobs, notices, screenshot)
+            let sent = finish_jobs(s, jobs, notices)
+            let drained = std.tasks.Task.join_ok(move network)
+            if !sent || !drained {
+                std.sys.Stdio.eprintln("Afterimage closed without confirming sync. Reopen the room to check its history.")
+                return 1
             }
-            desktop(mut s, jobs, notices, screenshot)
+            status
         }
     }
 }

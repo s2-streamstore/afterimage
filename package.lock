@@ -32,8 +32,8 @@ Lock {
       name: "s2"
       url: "https://github.com/s2-streamstore/s2-sdk-blood.git"
       version: "0.2.0"
-      commit: "79f03f1f3998537fcd2bf77757456c95c47b566e"
-      hash: "blake3:29ce8980216d5aeae587662639b2144913ee7e234da8841e029cbb178749121c"
+      commit: "2712fd26205cf2c3665d9416be99abd32655b63b"
+      hash: "blake3:fa0c821237f30e9d5d126fb6dd4cff56c533ea51910f50537920acc48eaac0fb"
       path: "sdk"
       deps: ["http", "proto"]
       caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]

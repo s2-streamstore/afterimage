@@ -72,6 +72,7 @@ The launcher strips credentials from the build and Lite environment. In cloud mo
 ## How it works
 
 - Each room is an S2 stream named `afterimage/<room>`. One producer and one independent read session run behind each window. Local ink appears immediately and reconciles in S2 sequence order. Acknowledgments are inspected with `try_wait` and released with `forget`.
+- Closing a window hands off queued strokes and waits for S2 to acknowledge the writes. If sync cannot be confirmed, the launcher exits with an error. Reopen the room to check which strokes reached S2. Force-quitting can lose pending edits.
 - A record holds a brush segment, clear, cursor position, or branch snapshot. The [wire codec](wire.blood) checks sizes, versions, palette indices, and coordinates. Cursor records are durable like all other records. Only fresh arrivals appear as ghosts.
 - The canvas is 112 × 64 palette indices. [Integer line drawing](canvas.blood) and in-memory checkpoints every 128 marks make scrubbing deterministic. On restart the client reads the stream from zero. Memory use grows with history.
 - A branch starts with a complete snapshot at sequence zero, plus the parent room and exclusive source sequence number. Reopening it needs only the branch stream. A branch can be edited independently of its source.
@@ -85,7 +86,7 @@ blood lint
 ./demo --test
 ```
 
-The suite opens two independent clients, races initial seeding, writes from both sides, forks a historical checkpoint, and rejoins both streams. It injects pointer events into two native offscreen windows and compares their reconstructed pixels.
+The suite opens two independent clients, races initial seeding, writes from both sides, forks a historical checkpoint, and rejoins both streams. It injects pointer events into two native offscreen windows and compares their reconstructed pixels. A separate test closes a window with both queues full and checks all 384 marks against a fresh read.
 
 By default the test starts Lite in a temporary subdirectory of the data directory. It stops both clients and Lite, starts Lite again, and opens both streams with a fresh read-only test client. It checks the original strokes, the complete fork checkpoint, its parent position, and an independent edit. The launcher removes the temporary directory on exit.
 
