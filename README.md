@@ -4,7 +4,14 @@
 
 A multiplayer pixel canvas written in [Blood](https://github.com/anomalyco/blood). Two native windows draw into one [S2](https://s2.dev) stream. Scrub through the drawing, replay it at up to 100×, or branch from any point into a new stream. Each window talks directly to S2 using the [Blood SDK](https://github.com/s2-streamstore/s2-sdk-blood).
 
-![Afterimage with a mint star, a pink heart and Nova's live cursor above a moonlit lake](docs/afterimage.png)
+[**Watch the 30-second demo**](https://raw.githubusercontent.com/s2-streamstore/afterimage/main/docs/afterimage.mp4) · 1080p MP4 · 7.7 MB · silent with captions
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="docs/afterimage.png">
+  <img src="docs/preview.png" alt="Luma and Nova draw a star and a heart in two windows. Nova rewinds and replays the strokes. Luma branches and paints a crescent moon while Nova keeps the original." width="960">
+</picture>
+
+The video uses scripted pointer and keyboard input in two native windows connected to S2 Lite. Luma branches at stroke 824. The final scene comes from fresh reads of both streams after restarting Lite.
 
 ## Draw together
 
