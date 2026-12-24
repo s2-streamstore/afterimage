@@ -156,6 +156,15 @@ pub fn Studio.notice(mut s: Studio, move value: Notice) {
             s.offline = move reason
             s.switching = false
             s.down = .None
+            s.hover = .None
+            s.erase_drag = false
+            s.scrubbing = false
+            s.clearing = false
+            s.busy = false
+            s.ack_us = .None
+            s.rate = 0
+            s.recent = 0
+            s.board.cursors.clear()
             s.outgoing.clear()
             s.browse = false
         },
