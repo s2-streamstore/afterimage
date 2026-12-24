@@ -89,7 +89,7 @@ blood lint
 ./demo --test
 ```
 
-`./demo --test` runs unit tests and end-to-end tests against a temporary S2 Lite server, covering two-client sync, UI replay and branching, draining queued strokes on close, and recovery across a server restart.
+`./demo --test` runs unit tests and end-to-end tests against a temporary S2 Lite server. It checks two-client sync, replay, branching, and draining queued strokes on close. After a server restart, it reconnects an open window and reloads both rooms from disk.
 
 - `blood test` runs offline unit tests only.
 - `./demo --join --test` tests against an already-running S2 Lite server (skipping the restart test).

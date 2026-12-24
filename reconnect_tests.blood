@@ -1,0 +1,87 @@
+namespace afterimage
+
+priv fn wait_for_room(mut s: Studio, notices: std.sync.Channel<Notice>, count: u64)
+    needs { std.sys.Clock } fails { s2.errors.S2Error }
+{
+    let deadline = std.sys.Clock.now() + 15_000_000_000
+    while !s.ready() || s.board.next < count || !s.board.pending.is_empty() {
+        s.notice(next_notice(notices, deadline)?)
+        check(s.offline.is_empty(), "room disconnected before it caught up")?
+    }
+    check(s.board.next == count && s.board.ignored == 0, "unexpected records in reconnected room")?
+}
+
+// The launcher stops only its own temporary Lite server. Keep the worker,
+// command queues and window alive across that restart.
+test "a live window reconnects after a Lite restart without resending unconfirmed edits" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ui.WindowHost } {
+        let directory = std.sys.Env.var("AFTERIMAGE_TEST_RESTART")
+        let reconnected = false
+        if directory is .Some(dir) {
+            let port = std.num.parse_u64(std.sys.Env.var("AFTERIMAGE_TEST_PORT") ?? "")?
+            let config = Options { basin: "ai-test-outage", room: "main", seat: 1, cloud: false, seed: false, port }
+            let jobs = std.sync.Channel.new<Job>(16)
+            let notices = std.sync.Channel.new<Notice>(16)
+            defer std.sync.Channel.release(move jobs)
+            defer std.sync.Channel.release(move notices)
+            let caller = std.perf.thread_id()
+            let s = Studio.new(config, 8)
+            let window = ui.app.Runner.open_headless<u64, Msg>()
+            defer window.close()
+            scope {
+                let network = fork { worker("", config, jobs, notices, caller) }
+                defer {
+                    jobs.close()
+                    notices.close()
+                    let _ = std.tasks.Task.join_ok(move network)
+                }
+                wait_for_room(mut s, notices, 0)?
+                assert window.next(mut s, shell, draw, on)
+                click(mut window, mut s, 120, 130)
+                pump(mut s, jobs, notices)
+                wait_for_room(mut s, notices, 1)?
+                let saved = s.board.visible()
+                assert saved != blank()
+                std.sys.Fs.create_dir_mode("$dir/connected", 448)?
+                let deadline = std.sys.Clock.now() + 30_000_000_000
+                loop {
+                    let notice = next_notice(notices, deadline)?
+                    if notice is .Offline(_) {
+                        // A UI frame can still submit work before consuming
+                        // the disconnect. This clear must never be retried.
+                        s.act(.Clear)
+                        s.act(.Clear)
+                        pump(mut s, jobs, notices)
+                        assert s.board.visible() == blank() && s.board.pending.len() == 1
+                        s.notice(move notice)
+                        break
+                    }
+                    s.notice(move notice)
+                }
+                assert !s.writable() && s.ack_us.is_none()
+                std.sys.Fs.create_dir_mode("$dir/disconnected", 448)?
+                let restart = std.sys.Clock.now() + 30_000_000_000
+                while !std.sys.Fs.exists("$dir/restarted")? {
+                    assert std.sys.Clock.now() < restart
+                    std.sys.Clock.sleep(std.time.millis(20))
+                }
+                window.invalidate_all()
+                assert window.next(mut s, shell, draw, on)
+                click(mut window, mut s, 360, 282)
+                assert s.switching && s.offline.is_empty()
+                pump(mut s, jobs, notices)
+                wait_for_room(mut s, notices, 1)?
+                assert s.board.visible() == saved && s.writable()
+                window.invalidate_all()
+                assert window.next(mut s, shell, draw, on)
+                click(mut window, mut s, 215, 170)
+                pump(mut s, jobs, notices)
+                wait_for_room(mut s, notices, 2)?
+                assert s.board.visible() != saved && s.board.history.frames.len() == 2
+                reconnected = s.ready() && s.board.pending.is_empty()
+                std.sys.Stdio.eprintln("Reconnected the same window and verified both saved strokes.")
+            }
+        }
+        assert reconnected == directory.is_some()
+    }
+}

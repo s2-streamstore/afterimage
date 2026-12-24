@@ -147,7 +147,7 @@ test "two independent clients sync strokes and recover a branch across a Lite re
                 provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) } {
                     if phase.is_empty() && (try connect(config)).ok() is .Some(client) {
                         defer s2.S2Client.release(move client)
-                        client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) }
+                        client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln("$e") }
                     }
                 }
             }
@@ -192,7 +192,7 @@ test "closing with both queues full drains every visible mark to Lite" {
             let client = connect(config)?
             defer s2.S2Client.release(move client)
             let _ = client.create_basin(s2.types.CreateBasinRequest { basin: config.basin.clone() })?
-            defer { client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) } }
+            defer { client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln("$e") } }
             let caller = std.perf.thread_id()
             scope {
                 let network = fork { worker("", config, jobs, notices, caller) }

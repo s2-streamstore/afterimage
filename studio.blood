@@ -46,7 +46,6 @@ pub struct Studio {
     outgoing: Vec<Job> = [],
     switching: bool = true,
     offline: str = "",
-    busy: bool = false,
     scrubbing: bool = false,
     browse: bool = false,
     rooms: Vec<str> = [],
@@ -84,17 +83,17 @@ pub fn Studio.color(s: Studio) -> u8 {
     if s.eraser || s.erase_drag { 0 } else { s.ink }
 }
 
-priv fn Studio.post(mut s: Studio, action: Action) {
-    // Bound optimistic state when the connection cannot keep up. Slow
-    // networks should never silently discard marks the user can see.
-    if s.outgoing.len() >= 512 || s.board.pending.len() >= 1024 {
-        if action is .Draw(_) { s.busy = true }
-        return
-    }
+pub fn Studio.busy(s: Studio) -> bool {
+    s.outgoing.len() >= 512 || s.board.pending.len() >= 1024
+}
+
+priv fn Studio.post(mut s: Studio, action: Action) -> bool {
+    if s.busy() { return false }
     let stroke = Stroke { actor: s.actor, id: s.next_id, action }
     s.next_id += 1
     if action is .Draw(_) { s.board.pending.push(stroke) }
     s.outgoing.push(.Write(stroke))
+    true
 }
 
 priv fn Studio.pointer(mut s: Studio, phase: Phase, cell: Cell, erase: bool) {
@@ -108,13 +107,13 @@ priv fn Studio.pointer(mut s: Studio, phase: Phase, cell: Cell, erase: bool) {
     if s.down is .Some(last) {
         if phase is .Down || last != cell {
             let mark = Line { a: last, b: cell, ink: s.color(), radius: s.radius }
-            s.post(.Draw(.Paint(mark)))
-            s.down = .Some(cell)
+            // Resume a stalled drag at the last cell we actually painted.
+            if s.post(.Draw(.Paint(mark))) { s.down = .Some(cell) }
         }
     } else if s.now >= s.hover_ms + 50 {
         s.hover_ms = s.now
         let color = s.color()
-        s.post(.Hover { cell, ink: color })
+        let _ = s.post(.Hover { cell, ink: color })
     }
     if phase is .Up { s.down = .None; s.erase_drag = false }
 }
@@ -130,7 +129,6 @@ pub fn Studio.notice(mut s: Studio, move value: Notice) {
             s.recent = 0
             s.rate = 0
             s.rate_ms = s.now
-            s.busy = false
             s.browse = false
         },
         .Records(batch) => {
@@ -138,7 +136,6 @@ pub fn Studio.notice(mut s: Studio, move value: Notice) {
             s.board.ingest(batch, s.actor, s.now)
             let base = std.num.max(prev, s.board.initial_tail)
             if s.board.next > base { s.recent += s.board.next - base }
-            if s.board.pending.is_empty() { s.busy = false }
         },
         .Tail(tail) => s.board.tail = std.num.max(s.board.tail, tail),
         .Ack { seq, micros, .. } => {
@@ -156,6 +153,14 @@ pub fn Studio.notice(mut s: Studio, move value: Notice) {
             s.offline = move reason
             s.switching = false
             s.down = .None
+            s.hover = .None
+            s.erase_drag = false
+            s.scrubbing = false
+            s.clearing = false
+            s.ack_us = .None
+            s.rate = 0
+            s.recent = 0
+            s.board.cursors.clear()
             s.outgoing.clear()
             s.browse = false
         },
@@ -195,7 +200,7 @@ pub fn Studio.act(mut s: Studio, msg: Msg) {
         .Size(size) => s.radius = size,
         .Erase => s.eraser = !s.eraser,
         .Clear => if s.writable() {
-            if s.clearing { s.post(.Draw(.Clear)) }
+            if s.clearing { let _ = s.post(.Draw(.Clear)) }
             s.clearing = !s.clearing
         },
         .SeekDown(fraction) => { s.scrubbing = true; s.act(.Scrub(fraction)) },
@@ -244,4 +249,6 @@ pub fn Studio.act(mut s: Studio, msg: Msg) {
             s.clearing = false
         },
     }
+    if !s.writable() { s.down = .None }
+    if s.down.is_none() { s.erase_drag = false }
 }

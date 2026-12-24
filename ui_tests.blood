@@ -184,3 +184,35 @@ priv fn draw_together(config: Options, move x: Board, move y: Board, a: std.sync
     check(two.board.mode is .Paused && two.board.lag() > 0, "rewind did not pause at an earlier stroke")?
     capture(mut second, mut two, "rewind")
 }
+
+test "a full queue preserves the last painted cell until drawing can resume" {
+    let config = Options { basin: "test-room", room: "main", seed: false, cloud: false, seat: 1, port: 8707 }
+    let s = Studio.new(config, 8)
+    s.notice(.Joined { room: "main", tail: 0 })
+    for i in 1..512 {
+        s.advance(i * 50)
+        s.act(.Pointer { phase: .Drag, cell: .{ x: 1, y: 0 }, erase: false })
+    }
+    s.act(.Pointer { phase: .Down, cell: .{ x: 1, y: 0 }, erase: false })
+    assert s.outgoing.len() == 512 && s.busy()
+    s.act(.Pointer { phase: .Drag, cell: .{ x: 6, y: 0 }, erase: false })
+    assert s.board.pending.len() == 1
+    s.outgoing.drop_front(2)
+    assert !s.busy()
+    s.act(.Pointer { phase: .Up, cell: .{ x: 9, y: 0 }, erase: false })
+    assert s.down.is_none() && s.board.pending.len() == 2
+    let pixels = s.board.visible()
+    for i in 1..10 { assert pixels[i] == 1 }
+}
+
+test "going live after stepping back cannot resume a held eraser" {
+    let config = Options { basin: "test-room", room: "main", seed: false, cloud: false, seat: 1, port: 8707 }
+    let s = Studio.new(config, 8)
+    s.notice(.Joined { room: "main", tail: 0 })
+    s.act(.Pointer { phase: .Down, cell: .{ x: 1, y: 0 }, erase: true })
+    s.act(.Step(-1))
+    s.act(.Pointer { phase: .Up, cell: .{ x: 2, y: 0 }, erase: true })
+    s.act(.Live)
+    s.act(.Pointer { phase: .Drag, cell: .{ x: 8, y: 0 }, erase: false })
+    assert s.board.pending.len() == 1 && s.down.is_none() && s.color() == s.ink
+}

@@ -76,11 +76,13 @@ priv fn latency(ack: Option<u64>) -> str {
 }
 
 priv fn footer(mut v: ui.View<Msg>, s: Studio, width: f32) {
-    let write = if s.board.pending.is_empty() { "" } else { "${s.board.pending.len()} sending" }
+    let write = if s.board.pending.is_empty() { "" }
+        else if !s.offline.is_empty() { "${s.board.pending.len()} unconfirmed" }
+        else { "${s.board.pending.len()} sending" }
     let status = if s.switching { "Joining…" } else if !s.offline.is_empty() { "Offline" }
-        else if s.board.next < s.board.initial_tail { "Loading…" } else if s.busy { "Queue full" }
+        else if s.board.next < s.board.initial_tail { "Loading…" } else if s.busy() { "Queue full" }
         else if s.board.ignored > 0 { "${s.board.ignored} skipped" } else if s.cloud { "S2 Cloud" } else { "S2 Lite" }
-    let dot = if s.ready() && !s.busy && s.board.ignored == 0 { accent() } else { tint(6) }
+    let dot = if s.ready() && !s.busy() && s.board.ignored == 0 { accent() } else { tint(6) }
     v.row("stats", ui.Box { h: px(24.0), gap: 7.0, align: .Center }) { mut v =>
         label(mut v, "light", "●", 10.0, dot)
         label(mut v, "status", status, 11.5, muted(), 1)
