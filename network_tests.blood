@@ -70,10 +70,10 @@ priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.s
         let _ = await_board(left, mut x, seed + 2, false)?
         let _ = await_board(right, mut y, seed + 2, false)?
         check(x.visible() == y.visible() && y.visible()[5] == 2 && x.visible()[6] == 3, "clients diverged")?
+        let fork_job = fork_with_controls(config, x)?
         x.seek(seed + 1)
         let old = x.visible()
-        let parent = Origin { room: config.room.clone(), position: x.position() }
-        send_job(a, .Branch { parent: move parent, pixels: old.clone() })?
+        send_job(a, move fork_job)?
         let branch = await_board(left, mut x, 1, true)?
         check(x.parent is .Some(p) && p.position == seed + 1 && p.room == config.room, "wrong parent")?
         check(x.visible() == old && x.history.frames.is_empty() && x.visible() != y.visible(), "wrong fork pixels")?
