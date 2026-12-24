@@ -70,10 +70,10 @@ priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.s
         let _ = await_board(left, mut x, seed + 2, false)?
         let _ = await_board(right, mut y, seed + 2, false)?
         check(x.visible() == y.visible() && y.visible()[5] == 2 && x.visible()[6] == 3, "clients diverged")?
+        let fork_job = fork_with_controls(config, x)?
         x.seek(seed + 1)
         let old = x.visible()
-        let parent = Origin { room: config.room.clone(), position: x.position() }
-        send_job(a, .Branch { parent: move parent, pixels: old.clone() })?
+        send_job(a, move fork_job)?
         let branch = await_board(left, mut x, 1, true)?
         check(x.parent is .Some(p) && p.position == seed + 1 && p.room == config.room, "wrong parent")?
         check(x.visible() == old && x.history.frames.is_empty() && x.visible() != y.visible(), "wrong fork pixels")?
@@ -144,7 +144,7 @@ test "two independent clients share live strokes and reopen an isolated historic
             let suffix = if phase.is_empty() { s2.transport.request_token()? } else { "restart" }
             let config = Options { basin: "ai-test-$suffix", room: "main", seat: 1, cloud: false, seed: true, port }
             defer {
-                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) } {
                     if phase.is_empty() && (try connect(config)).ok() is .Some(client) {
                         defer s2.S2Client.release(move client)
                         client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) }
@@ -152,7 +152,7 @@ test "two independent clients share live strokes and reopen an isolated historic
                 }
             }
             if phase == "recover" {
-                provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) } {
+                provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) } {
                     recover(config) catch { e => { std.sys.Stdio.eprintln(e.message()); fail e } }
                 }
             } else {
@@ -166,7 +166,7 @@ test "two independent clients share live strokes and reopen an isolated historic
 
 test "closing with both queues full drains every visible mark to Lite" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, http.DnsLookup,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+        http.Client.Reactor(http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)) }
     {
         let port = std.sys.Env.var("AFTERIMAGE_TEST_PORT")
         let suffix = s2.transport.request_token()?

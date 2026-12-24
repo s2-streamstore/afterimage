@@ -19,6 +19,52 @@ priv fn click(mut r: ui.app.Runner<u64, Msg>, mut s: Studio, x: i32, y: i32)
     post(mut r, mut s, ui.engine.EV_UP, x, y)
 }
 
+priv fn press(mut r: ui.app.Runner<u64, Msg>, mut s: Studio, key: i32)
+    needs { ui.WindowHost }
+{
+    for kind in [ui.engine.EV_KEY, ui.engine.EV_KEY_UP] {
+        let sent = false
+        let found = r.with_window(1) { mut w => sent = w.post_event(kind, 0, key, 0) }
+        assert found && sent
+        assert r.next(mut s, shell, draw, on)
+    }
+}
+
+// Start with live history from Lite. The job that crosses the network must
+// come from the same Branch button and keyboard shortcuts as the desktop.
+priv fn fork_with_controls(config: Options, b: Board) -> Job
+    needs { ui.WindowHost } fails { s2.errors.S2Error }
+{
+    let r = ui.app.Runner.open_headless<u64, Msg>()
+    defer r.close()
+    let s = Studio.new(config, 8)
+    s.width = 670.0
+    s.height = 607.0
+    s.switching = false
+    s.board = b.clone()
+    s.advance(100)
+    assert r.next(mut s, shell, draw, on)
+    press(mut r, mut s, ui.engine.HOST_KEY_HOME)
+    check(s.board.count == 0 && s.board.mode is .Paused, "Home did not rewind")?
+    press(mut r, mut s, 's')
+    press(mut r, mut s, 's')
+    press(mut r, mut s, ' ')
+    check(s.speed == 100 && s.board.mode is .Playing, "accelerated replay did not start")?
+    s.advance(200)
+    check(s.board.play_ms == 10000 && s.board.count > 0 && s.board.count < b.count, "unexpected replay rate")?
+    check(s.board.visible() == b.history.at(s.board.count), "replay diverged from seek")?
+    for frame in 1..9 {
+        if s.board.mode is .Live { break }
+        s.advance(200 + frame * 250)
+    }
+    check(s.board.mode is .Live && s.board.visible() == b.visible(), "replay did not return to live")?
+    press(mut r, mut s, ui.engine.HOST_KEY_LEFT)
+    check(s.board.count + 1 == b.count && s.board.mode is .Paused, "left arrow did not step back")?
+    click(mut r, mut s, 600, 32)
+    check(s.switching && s.outgoing.len() == 1, "branch control did not queue one fork")?
+    s.outgoing[0].clone()
+}
+
 test "native canvas, ink tray, transport and room picker respond to pointer input" {
     provide { ui.WindowHost } {
         let r = ui.app.Runner.open_headless<u64, Msg>()

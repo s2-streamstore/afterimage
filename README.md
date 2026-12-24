@@ -86,7 +86,7 @@ blood lint
 ./demo --test
 ```
 
-The suite opens two independent clients, races initial seeding, writes from both sides, forks a historical checkpoint, and rejoins both streams. It injects pointer events into two native offscreen windows and compares their reconstructed pixels. A separate test closes a window with both queues full and checks all 384 marks against a fresh read.
+The suite opens two independent clients, races initial seeding, writes from both sides, forks a historical checkpoint, and rejoins both streams. It drives the native keyboard controls through a 100× replay, steps back one mark, and clicks Branch. It also draws in two native offscreen windows and compares their reconstructed pixels. A separate test closes with both queues full and checks all 384 marks against a fresh read.
 
 By default the test starts Lite in a temporary subdirectory of the data directory. It stops both clients and Lite, starts Lite again, and opens both streams with a fresh read-only test client. It checks the original strokes, the complete fork checkpoint, its parent position, and an independent edit. The launcher removes the temporary directory on exit.
 

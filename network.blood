@@ -130,9 +130,8 @@ priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices
         let _ = notices.send(.Offline("Task pool unavailable"))
         return false
     }
-    provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {
-        allow_http: !config.cloud, allow_private_ips: !config.cloud,
-    }) } {
+    provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default()
+        .with_allow_http(!config.cloud).with_allow_private_ips(!config.cloud)) } {
         let client = connect(config, token) catch { e => { let _ = notices.send(.Offline(reason(e))); return false } }
         defer {
             client.close()
