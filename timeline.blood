@@ -3,29 +3,14 @@ namespace afterimage
 priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
 priv fn clock_label(ms: u64) -> str { "${two(ms / 60000)}:${two(ms / 1000 % 60)}.${two(ms / 10 % 100)}" }
 
-priv fn effort(mark: Mark) -> u64 {
-    match mark {
-        .Clear => COLS,
-        .Paint(line) => {
-            let dx = std.num.max(line.a.x, line.b.x) - std.num.min(line.a.x, line.b.x)
-            let dy = std.num.max(line.a.y, line.b.y) - std.num.min(line.a.y, line.b.y)
-            (1 + std.num.max(dx, dy).to_u64()) * (1 + line.radius * 2)
-        },
-    }
-}
-
 // Each bar measures brush travel in a slice of replay time. Long periods
 // without input remain gaps. A square root keeps the smallest strokes visible.
 priv fn waveform(mut v: ui.View<Msg>, b: Board, width: f32) {
     let n = std.num.max(1u64, (width / 4.0).to_u64())
-    let values = Vec.filled<u64>(n, 0)
+    let values = b.history.activity(n)
     let duration = std.num.max(1u64, b.history.time_ms(b.history.frames.len()))
     let max: u64 = 1
-    for frame in b.history.frames {
-        let i = std.num.min(frame.at_ms * n / duration, n - 1)
-        values[i] += effort(frame.mark)
-        max = std.num.max(max, values[i])
-    }
+    for value in values { max = std.num.max(max, value) }
     let fraction = if b.mode is .Live { 1.0f32 } else { b.play_ms.to_f32() / duration.to_f32() }
     let at = std.num.clamp(fraction * width, 1.0, width - 1.0)
     let step = width / n.to_f32()

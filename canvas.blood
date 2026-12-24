@@ -74,11 +74,23 @@ priv fn apply(mut pixels: Vec<u8>, mark: Mark) {
     }
 }
 
+priv fn effort(mark: Mark) -> u64 {
+    match mark {
+        .Clear => COLS,
+        .Paint(line) => {
+            let dx = std.num.max(line.a.x, line.b.x) - std.num.min(line.a.x, line.b.x)
+            let dy = std.num.max(line.a.y, line.b.y) - std.num.min(line.a.y, line.b.y)
+            (1 + std.num.max(dx, dy).to_u64()) * (1 + line.radius * 2)
+        },
+    }
+}
+
 @derive(Copy)
 priv struct Frame {
     seq: u64,
     timestamp: u64,
     at_ms: u64,
+    travel: u64,
     mark: Mark,
 }
 
@@ -96,14 +108,16 @@ pub fn Timeline.new(move base: Vec<u8>, base_seq: u64 = 0) -> Timeline {
 
 pub fn Timeline.append(mut t: Timeline, seq: u64, timestamp: u64, mark: Mark) {
     let at_ms: u64 = 40
+    let travel = effort(mark)
     if !t.frames.is_empty() {
         let prior = t.frames[t.frames.len() - 1]
         // A single batch may share a timestamp. Keep those marks visible, and
         // compress long pauses so a replay never stalls on an overnight gap.
         let elapsed = std.num.max(timestamp, prior.timestamp) - prior.timestamp
+        travel += prior.travel
         at_ms = prior.at_ms + std.num.clamp(elapsed, 28, 900)
     }
-    t.frames.push(Frame { seq, timestamp, at_ms, mark })
+    t.frames.push(Frame { seq, timestamp, at_ms, travel, mark })
     apply(mut t.pixels, mark)
     if t.frames.len() % INTERVAL == 0 { t.checkpoints.push(t.pixels.clone()) }
 }
@@ -141,6 +155,49 @@ pub fn Timeline.count_at(t: Timeline, ms: u64) -> u64 {
         if t.frames[mid].at_ms <= ms { lo = mid + 1 } else { hi = mid }
     }
     lo
+}
+
+// Prefix totals make each bar two lookups, independent of the number of
+// strokes in its time slice. A mark on a boundary belongs to the next bar.
+pub fn Timeline.activity(t: Timeline, bars: u64) -> Vec<u64> {
+    let values = Vec.filled<u64>(bars, 0)
+    if t.frames.is_empty() { return values }
+    let duration = t.time_ms(t.frames.len())
+    let previous: u64 = 0
+    for i in 0..bars {
+        let end = if i + 1 == bars { t.frames.len() }
+            else { t.count_at(((i + 1) * duration - 1) / bars) }
+        let travel = if end == 0 { 0u64 } else { t.frames[end - 1].travel }
+        values[i] = travel - previous
+        previous = travel
+    }
+    values
+}
+
+test "waveform matches literal brush travel at every slice boundary" {
+    let t = Timeline.new(blank())
+    assert t.activity(2) == [0u64, 0]
+    let timestamp: u64 = 0
+    for i in 0..4096 {
+        if i % 11 == 0 { timestamp += 2000 }
+        else if i % 3 == 0 { timestamp += 80 }
+        let mark: Mark = if i % 101 == 0 { .Clear } else {
+            .Paint(Line { a: .{ x: 0, y: 1 }, b: .{ x: (i % COLS).to_u8(), y: 5 }, radius: i % 3, ink: 4 })
+        }
+        t.append(i, timestamp, mark)
+        if i == 0 || i == 1 || i == 127 || i == 4095 {
+            let duration = t.time_ms(t.frames.len())
+            for bars in [1u64, 2, 3, 57, 163, 211, 1000] {
+                let expected = Vec.filled<u64>(bars, 0)
+                for frame in t.frames {
+                    let bin = std.num.min(frame.at_ms * bars / duration, bars - 1)
+                    expected[bin] += effort(frame.mark)
+                }
+                assert t.activity(bars) == expected
+            }
+        }
+    }
+    assert t.activity(0).is_empty()
 }
 
 test "canvas clips broad brushes and connects sparse pointer samples" {
