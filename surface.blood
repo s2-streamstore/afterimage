@@ -130,7 +130,7 @@ priv fn surface(mut v: ui.View<Msg>, s: Studio, width: f32, height: f32, scale: 
             v.col("offline", ui.Box { h: .Fill, gap: 12.0, align: .Center, justify: .Center }) { mut v =>
                 label(mut v, "error", "Disconnected: ${s.offline}", 14.0, primary(), 1)
                 if !s.board.pending.is_empty() {
-                    label(mut v, "pending", "Reconnect to see which edits reached S2.", 13.0, muted(), 1)
+                    label(mut v, "pending", "Reconnect to check what was saved.", 13.0, muted(), 1)
                 }
                 button(mut v, "retry", "Reconnect", .Retry, 112.0, accent(), panel())
             }
