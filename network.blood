@@ -26,12 +26,6 @@ priv struct Sent {
     start: u64,
 }
 
-priv fn reason(error: s2.errors.S2Error) -> str {
-    // Server-supplied error text and HTTP headers never enter the UI or logs.
-    if error.server_error() is .Some(server) { return "S2 HTTP ${server.status}" }
-    error.kind()
-}
-
 priv fn exchange(basin: s2.S2Basin, stream: s2.S2Stream, writer: s2.ScopedProducer,
     jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) -> Option<Job>
     needs { http.Client, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Poll, std.sys.TlsRoots, http.HostLookup }
@@ -132,7 +126,7 @@ priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices
     }
     provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default()
         .with_allow_http(!config.cloud).with_allow_private_ips(!config.cloud)) } {
-        let client = connect(config, token) catch { e => { let _ = notices.send(.Offline(reason(e))); return false } }
+        let client = connect(config, token) catch { e => { let _ = notices.send(.Offline("$e")); return false } }
         defer {
             client.close()
             s2.S2Client.release(move client)
@@ -141,7 +135,8 @@ priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices
         loop {
             let result = try follow(client, config, room, jobs, notices)
             if result is .Err(error) {
-                let text = reason(error)
+                // The SDK's short display omits the server response body.
+                let text = "$error"
                 std.sys.Stdio.eprintln("Afterimage disconnected ($text)")
                 if notices.send(.Offline(move text)).is_err() { return false }
             } else { return true }
