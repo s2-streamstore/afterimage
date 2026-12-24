@@ -3,22 +3,24 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: ./demo [--room NAME] [--blank | --seed] [--single | --two | --seat 1|2]
-              [--port NUMBER] [--root DIR] [--join | --cloud BASIN]
-              [--snapshot FILE | --test]
+Usage: ./demo [options]
 
-  Default      Start persistent S2 Lite and two independent native windows.
-  --single     Open just the first window.
-  --seat N     Open just window 1 (Luma) or 2 (Nova).
-  --join       Join an already running loopback Lite server.
-  --cloud      Use an existing s2.dev basin and S2_ACCESS_TOKEN. Defaults to one window.
-  --room       Choose the stream afterimage/NAME. Default is main.
-  --blank      Skip the opening drawing. Existing history is never cleared.
-  --seed       Draw First light on an empty stream. Default locally, opt-in on cloud.
-  --port       Set the loopback port. Default is 8707.
-  --root       Set the local data directory.
-  --snapshot   Render a native frame from S2 to a PNG, then exit.
-  --test       Test the native app and multiplayer, including a local Lite restart.
+Start a local S2 Lite server and open two Afterimage windows.
+
+Options:
+  --room NAME      Room name, stored as afterimage/NAME (default: main)
+  --single         Open one window
+  --two            Open two windows (default locally)
+  --seat 1|2       Open one window as Luma (1) or Nova (2)
+  --blank          Leave an empty room blank (never clears existing history)
+  --seed           Add the starter drawing to an empty room (default locally, opt-in on cloud)
+  --port NUMBER    Local S2 Lite port (default: 8707)
+  --root DIR       Local S2 Lite data directory
+  --join           Connect to an already running local S2 Lite server
+  --cloud BASIN    Connect to an S2 Cloud basin using S2_ACCESS_TOKEN (one window by default)
+  --snapshot FILE  Render the canvas to a PNG file and exit
+  --test           Run the test suite, including a local S2 Lite restart
+  -h, --help       Show this help message
 USAGE
 }
 
@@ -50,25 +52,25 @@ while (( $# )); do
         --room) shift; room=${1-} ;;
         --port) shift; port=${1-} ;;
         --root) shift; root=${1-} ;;
-        --join) [[ $mode == local ]] || die "choose --join or --cloud"; mode="join" ;;
-        --cloud) [[ $mode == local ]] || die "choose --join or --cloud"; shift; basin=${1-}; mode=cloud ;;
+        --join) [[ $mode == local ]] || die "use either --join or --cloud, not both"; mode="join" ;;
+        --cloud) [[ $mode == local ]] || die "use either --join or --cloud, not both"; shift; basin=${1-}; mode=cloud ;;
         --snapshot) shift; snapshot=${1-}; action=shot ;;
         --test) action="test" ;;
-        *) die "unknown option $1. Try ./demo --help" ;;
+        *) die "unknown option: $1 (run ./demo --help)" ;;
     esac
     (( $# )) || die "missing option value"
     shift
 done
-[[ $room =~ ^[a-z0-9_-]{1,32}$ ]] || die "room names use 1–32 lowercase letters, digits, _ or -"
-if ! [[ $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then die "invalid port"; fi
+[[ $room =~ ^[a-z0-9_-]{1,32}$ ]] || die "room name must be 1-32 lowercase letters, digits, _ or -"
+if ! [[ $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then die "port must be between 1 and 65535"; fi
 [[ $seat == 1 || $seat == 2 ]] || die "seat must be 1 or 2"
-[[ $action != shot || -n $snapshot ]] || die "provide a snapshot file"
-[[ -n $root && $root != / ]] || die "choose a data directory"
+[[ $action != shot || -n $snapshot ]] || die "--snapshot requires a file path"
+[[ -n $root && $root != / ]] || die "--root cannot be empty or /"
 [[ $root = /* ]] || root="$PWD/$root"
 if [[ -n $snapshot && $snapshot != /* ]]; then snapshot="$PWD/$snapshot"; fi
 if [[ $mode == cloud ]]; then
-    [[ $action != test ]] || die "the test suite only runs on Lite"
-    [[ -n $basin && -n $cloud_token ]] || die "cloud mode needs a basin and S2_ACCESS_TOKEN"
+    [[ $action != test ]] || die "--test only works with local S2 Lite"
+    [[ -n $basin && -n $cloud_token ]] || die "--cloud requires a basin name and S2_ACCESS_TOKEN"
     seed=${seed:-0}
     count=${count:-1}
     export AFTERIMAGE_CLOUD=1
@@ -79,9 +81,9 @@ else
 fi
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
-command -v blood >/dev/null || die "install Blood 0.0.19 as described in README.md"
+command -v blood >/dev/null || die "Blood 0.0.19 is not installed (see README.md)"
 if [[ $mode == local ]]; then
-    command -v s2 >/dev/null || die "install the S2 CLI as described in README.md"
+    command -v s2 >/dev/null || die "S2 CLI is not installed (see README.md)"
 fi
 blood pkg fetch
 mkdir -p build
@@ -114,7 +116,7 @@ trap stop_all EXIT
 trap 'exit 130' INT TERM HUP
 start_lite() {
     if curl -s --noproxy '*' --max-time 1 -o /dev/null "http://127.0.0.1:$port/v1/basins"; then
-        die "port $port is already serving HTTP. Use --join for an existing Lite or choose another --port."
+        die "port $port is already in use (pass --join to use it, or pick another --port)"
     fi
     log="build/lite-$port.log"
     env -i "HOME=$HOME" "PATH=$PATH" "TMPDIR=${TMPDIR:-/tmp}" s2 lite \
@@ -132,8 +134,8 @@ start_lite() {
         fi
         sleep 0.1
     done
-    [[ $ready == 1 ]] || { tail -12 "$log" >&2; die "Lite could not start. Check --port and --root."; }
-    printf 'S2 Lite on 127.0.0.1:%s • %s\n' "$port" "$root"
+    [[ $ready == 1 ]] || { tail -12 "$log" >&2; die "S2 Lite failed to start (check --port and --root)"; }
+    printf 'S2 Lite running on 127.0.0.1:%s (%s)\n' "$port" "$root"
 }
 if [[ $mode == local ]]; then
     mkdir -p "$root"
@@ -142,7 +144,7 @@ if [[ $mode == local ]]; then
         root=$scratch
     fi
     if ! mkdir "$root/.afterimage-lock" 2>/dev/null; then
-        die "data directory in use. Use --join or another --root. See README.md for stale locks."
+        die "data directory is in use (pass --join or another --root; see README.md if a previous run crashed)"
     fi
     lock="$root/.afterimage-lock"
     printf '%s\n' "$$" > "$lock/owner"

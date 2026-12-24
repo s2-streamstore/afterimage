@@ -1,7 +1,7 @@
 namespace afterimage
 
-// "First light" is drawn using the same lines as a user. The starter room
-// appends the complete scene in one conditional batch at sequence number zero.
+// The starter drawing uses the same strokes as a user. An empty room appends
+// the whole scene in one conditional batch at sequence number 0.
 priv struct Sketch {
     lines: Vec<Line> = [],
     random: u64 = 831,

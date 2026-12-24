@@ -121,7 +121,7 @@ pub fn main() -> u8 {
             let sent = finish_jobs(s, jobs, notices)
             let drained = std.tasks.Task.join_ok(move network)
             if !sent || !drained {
-                std.sys.Stdio.eprintln("Afterimage closed without confirming sync. Reopen the room to check its history.")
+                std.sys.Stdio.eprintln("Closed before all strokes finished syncing. Reopen the room to check what was saved.")
                 return 1
             }
             status

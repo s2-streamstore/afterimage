@@ -76,7 +76,7 @@ priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.s
         send_job(a, move fork_job)?
         let branch = await_board(left, mut x, 1, true)?
         check(x.parent is .Some(p) && p.position == seed + 1 && p.room == config.room, "wrong parent")?
-        check(x.visible() == old && x.history.frames.is_empty() && x.visible() != y.visible(), "wrong fork pixels")?
+        check(x.visible() == old && x.history.frames.is_empty() && x.visible() != y.visible(), "branch pixels did not match")?
         send_job(a, .Write(.{ actor: 1, id: 2, action: .Draw(.Clear) }))?
         let _ = await_board(left, mut x, 2, false)?
         check(x.visible() == blank(), "branch edit failed")?
@@ -89,7 +89,7 @@ priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.s
         send_job(b, .Enter(config.room.clone()))?
         let _ = await_board(right, mut y, seed + 2, true)?
         draw_together(config, move x, move y, a, b, left, right)?
-        std.sys.Stdio.eprintln("Afterimage confirmed $seed opening strokes, concurrent drawing, rewind, branch and rejoin")
+        std.sys.Stdio.eprintln("Verified $seed starter strokes, live sync, rewind, branch, and rejoin.")
     }
 }
 
@@ -127,14 +127,14 @@ priv fn recover(config: Options)
     check(branch.next == 2 && branch.visible() == blank(), "branch edit lost")?
     let source = rebuild(basin, config.room)?
     check(source.history.frames.len() == seed + 22, "lost strokes after restart")?
-    check(source.history.at(seed + 1) == branch.history.at(0), "branch differs from the original checkpoint")?
+    check(source.history.at(seed + 1) == branch.history.at(0), "branch pixels differ from parent position")?
     let pixels = source.visible()
     check(pixels[5] == 2 && pixels[6] == 3 && pixels[20 * COLS + 90] == 4 && pixels[22 * COLS + 18] == 1,
         "missing native input after restart")?
-    std.sys.Stdio.eprintln("Afterimage recovered both drawings and the isolated fork after a full Lite restart")
+    std.sys.Stdio.eprintln("Recovered both rooms after restarting S2 Lite.")
 }
 
-test "two independent clients share live strokes and reopen an isolated historical fork on Lite" {
+test "two independent clients sync strokes and recover a branch across a Lite restart" {
     provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, ui.WindowHost } {
         let configured = std.sys.Env.var("AFTERIMAGE_TEST_PORT")
         let ran = false

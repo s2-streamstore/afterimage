@@ -89,7 +89,7 @@ priv fn exchange(basin: s2.S2Basin, stream: s2.S2Stream, writer: s2.ScopedProduc
                 }
                 let _ = notices.send(.Records(move batch))
             },
-            .Done => fail s2.errors.validation("history", "unexpected end of follow session"),
+            .Done => fail s2.errors.validation("history", "read stream ended unexpectedly"),
         }
     }
 }
@@ -127,7 +127,7 @@ priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices
     // waiting for capacity in the command queue.
     defer jobs.close()
     if std.perf.thread_id() == caller {
-        let _ = notices.send(.Offline("Task pool unavailable"))
+        let _ = notices.send(.Offline("Background worker failed to start"))
         return false
     }
     provide { http.DnsLookup, http.Client.Reactor(http.ClientReactorConfig.default()
