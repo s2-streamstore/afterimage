@@ -119,18 +119,21 @@ priv fn follow(client: s2.S2Client, config: Options, initial: str, jobs: std.syn
     }
 }
 
-priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>, caller: u64)
+priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>, caller: u64) -> bool
     needs { std.tasks.Tasks, std.sys.Dns, std.sys.Clock, std.sys.Random, std.sys.Stdio,
         std.sys.Net, std.sys.Poll, std.sys.TlsRoots }
 {
+    // A terminal setup or transport failure must wake a closing UI that is
+    // waiting for capacity in the command queue.
+    defer jobs.close()
     if std.perf.thread_id() == caller {
         let _ = notices.send(.Offline("Task pool unavailable"))
-        return
+        return false
     }
     provide { http.DnsLookup, http.ClientFetch(http.ClientFetchConfig {
         allow_http: !config.cloud, allow_private_ips: !config.cloud,
     }) } {
-        let client = connect(config, token) catch { e => { let _ = notices.send(.Offline(reason(e))); return } }
+        let client = connect(config, token) catch { e => { let _ = notices.send(.Offline(reason(e))); return false } }
         defer {
             client.close()
             s2.S2Client.release(move client)
@@ -141,12 +144,12 @@ priv fn worker(token: str, config: Options, jobs: std.sync.Channel<Job>, notices
             if result is .Err(error) {
                 let text = reason(error)
                 std.sys.Stdio.eprintln("Afterimage disconnected ($text)")
-                if notices.send(.Offline(move text)).is_err() { return }
-            } else { return }
+                if notices.send(.Offline(move text)).is_err() { return false }
+            } else { return true }
             // No automatic resubmission after an uncertain append. Rejoin and
             // rebuild from the stream when the user chooses to reconnect.
             loop {
-                let job = jobs.recv() catch { std.sync.ChannelClosed {} => return }
+                let job = jobs.recv() catch { std.sync.ChannelClosed {} => return false }
                 if move job is .Enter(name) { room = move name; break }
             }
         }

@@ -57,8 +57,8 @@ priv fn two_clients(config: Options) needs { std.tasks.Tasks, std.sys.Dns, std.s
             b.close()
             left.close()
             right.close()
-            std.tasks.Task.join_ok(move one)
-            std.tasks.Task.join_ok(move two)
+            let _ = std.tasks.Task.join_ok(move one)
+            let _ = std.tasks.Task.join_ok(move two)
         }
         let x = Board.new()
         let y = Board.new()
@@ -162,4 +162,60 @@ test "two independent clients share live strokes and reopen an isolated historic
         }
         assert ran == configured.is_some()
     }
+}
+
+test "closing with both queues full drains every visible mark to Lite" {
+    provide { std.tasks.Tasks = std.tasks.PoolTasks, std.sys.Host, http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }) }
+    {
+        let port = std.sys.Env.var("AFTERIMAGE_TEST_PORT")
+        let suffix = s2.transport.request_token()?
+        let config = Options { basin: "ai-test-$suffix", room: "main", seat: 1, cloud: false,
+            seed: false, port: std.num.parse_u64(port ?? "8707")? }
+        let s = Studio.new(config, 8)
+        s.notice(.Joined { room: "main", tail: 0 })
+        for i in 0..384 {
+            let cell = Cell { x: (i % COLS).to_u8(), y: (i / COLS).to_u8() }
+            s.act(.Ink((i % 7 + 1).to_u8()))
+            s.act(.Pointer { phase: .Down, cell, erase: false })
+            s.act(.Pointer { phase: .Up, cell, erase: false })
+        }
+        let expected = s.board.visible()
+        let jobs = std.sync.Channel.new<Job>(1)
+        let notices = std.sync.Channel.new<Notice>(1)
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move notices)
+        pump(mut s, jobs, notices)
+        assert s.outgoing.len() == 383
+        assert notices.try_send(.Tail(0)).is_ok()
+        if port.is_some() {
+            let client = connect(config)?
+            defer s2.S2Client.release(move client)
+            let _ = client.create_basin(s2.types.CreateBasinRequest { basin: config.basin.clone() })?
+            defer { client.delete_basin(config.basin) catch { e => std.sys.Stdio.eprintln(reason(e)) } }
+            let caller = std.perf.thread_id()
+            scope {
+                let network = fork { worker("", config, jobs, notices, caller) }
+                let sent = finish_jobs(s, jobs, notices)
+                let drained = std.tasks.Task.join_ok(move network)
+                assert sent && drained
+            }
+            let basin = client.basin(config.basin)?
+            defer s2.S2Basin.release(move basin)
+            let board = rebuild(basin, config.room)?
+            assert board.history.frames.len() == 384 && board.visible() == expected
+        }
+    }
+}
+
+test "a stopped worker cannot silently accept the last queued stroke" {
+    let s = Studio.new(Options { basin: "local", room: "main", seat: 1, cloud: false, seed: false, port: 8707 }, 8)
+    s.notice(.Joined { room: "main", tail: 0 })
+    s.act(.Pointer { phase: .Down, cell: .{ x: 4, y: 7 }, erase: false })
+    let jobs = std.sync.Channel.new<Job>(1)
+    let notices = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(move jobs)
+    defer std.sync.Channel.release(move notices)
+    jobs.close()
+    assert !finish_jobs(s, jobs, notices) && notices.is_closed()
 }
