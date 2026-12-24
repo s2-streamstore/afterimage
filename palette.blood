@@ -2,8 +2,8 @@ namespace afterimage
 
 priv fn rgb(value: u32) -> ui.Color { ui.Color.from_rgb(value, 1.0) }
 
-// Indices 1–8 are the live ink tray. The rest are "First light" colors and
-// must retain their ordering so v1 snapshots always reproduce the same image.
+// Indices 1-8 are the color swatches. The rest are used by the starter drawing
+// and must keep their order so v1 snapshots always render the same image.
 priv fn tint(ink: u8) -> ui.Color {
     let value: u32 = match ink {
         0 => 0x090e1b,

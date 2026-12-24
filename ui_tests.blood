@@ -61,7 +61,7 @@ priv fn fork_with_controls(config: Options, b: Board) -> Job
     press(mut r, mut s, ui.engine.HOST_KEY_LEFT)
     check(s.board.count + 1 == b.count && s.board.mode is .Paused, "left arrow did not step back")?
     click(mut r, mut s, 600, 32)
-    check(s.switching && s.outgoing.len() == 1, "branch control did not queue one fork")?
+    check(s.switching && s.outgoing.len() == 1, "branch button did not queue a branch")?
     s.outgoing[0].clone()
 }
 
@@ -181,6 +181,6 @@ priv fn draw_together(config: Options, move x: Board, move y: Board, a: std.sync
         "missing peer strokes")?
     capture(mut first, mut one, "afterimage")
     click(mut second, mut two, 415, 566)
-    check(two.board.mode is .Paused && two.board.lag() > 0, "native rewind did not move to a historical checkpoint")?
+    check(two.board.mode is .Paused && two.board.lag() > 0, "rewind did not pause at an earlier stroke")?
     capture(mut second, mut two, "rewind")
 }

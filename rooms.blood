@@ -14,11 +14,11 @@ priv struct Options {
 priv fn options() -> Options needs { std.sys.Env } fails { s2.errors.S2Error } {
     let cloud = std.sys.Env.var("AFTERIMAGE_CLOUD") == .Some("1")
     let room = std.sys.Env.var("AFTERIMAGE_ROOM") ?? "main"
-    if !valid_room(room) { fail s2.errors.validation("room", "expected 1–32 lowercase letters, digits, - or _") }
+    if !valid_room(room) { fail s2.errors.validation("room", "room name must be 1-32 lowercase letters, digits, - or _") }
     let basin = std.sys.Env.var("AFTERIMAGE_BASIN") ?? "afterimage-local"
     let _ = s2.names.BasinName.new(basin)?
     let port = std.num.parse_u64(std.sys.Env.var("AFTERIMAGE_PORT") ?? "8707") ?? 0
-    if port == 0 || port > 65535 { fail s2.errors.validation("port", "expected a port from 1 to 65535") }
+    if port == 0 || port > 65535 { fail s2.errors.validation("port", "port must be between 1 and 65535") }
     let seat: u64 = if std.sys.Env.var("AFTERIMAGE_SEAT") == .Some("2") { 2 } else { 1 }
     let seed = (std.sys.Env.var("AFTERIMAGE_SEED") ?? if cloud { "0" } else { "1" }) == "1"
     Options { basin: move basin, room: move room, cloud, port, seat, seed }
