@@ -60,11 +60,8 @@ test "a live window reconnects after a Lite restart without resending unconfirme
                 }
                 assert !s.writable() && s.ack_us.is_none()
                 std.sys.Fs.create_dir_mode("$dir/disconnected", 448)?
-                let restart = std.sys.Clock.now() + 30_000_000_000
-                while !std.sys.Fs.exists("$dir/restarted")? {
-                    assert std.sys.Clock.now() < restart
-                    std.sys.Clock.sleep(std.time.millis(20))
-                }
+                // The launcher signals the pipe after Lite passes its health check.
+                assert std.sys.Fs.read_text("$dir/restarted")? == "ready"
                 window.invalidate_all()
                 assert window.next(mut s, shell, draw, on)
                 click(mut window, mut s, 360, 282)

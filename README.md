@@ -11,7 +11,7 @@ A multiplayer pixel canvas built with [Blood](https://github.com/anomalyco/blood
 
 ## Quick start
 
-Requires macOS, [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), and the [S2 CLI](https://github.com/s2-streamstore/s2#installation) (`brew install s2-streamstore/s2/s2`, tested with 0.60.0).
+Requires macOS, [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), and the [S2 CLI](https://github.com/s2-streamstore/s2#installation) (`brew install s2-streamstore/s2/s2`, tested with 0.60.0).
 
 ```sh
 git clone https://github.com/s2-streamstore/afterimage.git
@@ -71,7 +71,7 @@ To draw across machines using an existing basin on [s2.dev](https://s2.dev), exp
 
 Cloud mode opens one window per command (pass `--two` for two local windows) and starts empty rooms blank unless you pass `--seed`. The token needs stream read, append, and tail permissions on `afterimage/*`, plus stream creation (for new rooms and branches) and stream listing (for the room picker). The app never creates basins or deletes streams, and new streams use infinite retention.
 
-Blood 0.0.19 is pre-alpha with an unaudited TLS stack, so use a test basin and a short-lived, scoped token.
+Blood 0.0.26 is pre-alpha with an unaudited TLS stack, so use a test basin and a short-lived, scoped token.
 
 ## How it works
 
