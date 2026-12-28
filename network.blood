@@ -33,7 +33,7 @@ priv fn exchange(basin: s2.S2Basin, stream: s2.S2Stream, writer: s2.ScopedProduc
 {
     let reader = stream.read_session(s2.read_session.Query.from_seq_num(0))?
     defer s2.LiveReadSession.release(move reader)
-    let pending: Vec<Sent> = []
+    let pending = std.VecDeque.new<Sent>()
     let next: u64 = 0
     loop {
         // Neither a busy pointer nor a backlog of history can starve the
@@ -47,7 +47,7 @@ priv fn exchange(basin: s2.S2Basin, stream: s2.S2Stream, writer: s2.ScopedProduc
                 .Write(stroke) => {
                     let start = std.sys.Clock.now()
                     let ticket = writer.submit(s2.records.AppendRecord.new(stroke.encode())?)?
-                    pending.push(Sent { ticket, id: stroke.id, start })
+                    pending.push_back(.{ ticket, id: stroke.id, start })
                 },
                 .Browse => {
                     let result = try discover(basin)
@@ -56,19 +56,18 @@ priv fn exchange(basin: s2.S2Basin, stream: s2.S2Stream, writer: s2.ScopedProduc
                         .Err(_) => notices.send(.Unlisted),
                     }
                 },
-                .Enter(name) => return .Some(.Enter(name.clone())),
-                .Branch { parent, pixels } => return .Some(.Branch { parent: parent.clone(), pixels: pixels.clone() }),
+                .Enter(name) => return .Some(.Enter(move name)),
+                .Branch { parent, pixels } => return .Some(.Branch { parent: move parent, pixels: move pixels }),
             }
             sent += 1
         }
 
-        while !pending.is_empty() {
-            let first = pending[0]
+        while pending.front() is .Some(first) {
             let .Some(ack) = writer.try_wait(first.ticket)? else { break }
             let micros = (std.sys.Clock.now() - first.start) / 1000
             let _ = writer.forget(first.ticket)
             let _ = notices.send(.Ack { id: first.id, seq: ack.seq_num, micros })
-            pending.drop_front(1)
+            let _ = pending.pop_front()
         }
         let poll = reader.poll_batch_event(if pending.is_empty() { 10 } else { 3 })?
         match move poll {

@@ -43,7 +43,7 @@ pub struct Studio {
     erase_drag: bool = false,
     hover_ms: u64 = 0,
     next_id: u64 = 1,
-    outgoing: Vec<Job> = [],
+    outgoing: std.VecDeque<Job> = std.VecDeque.new(),
     switching: bool = true,
     offline: str = "",
     scrubbing: bool = false,
@@ -92,7 +92,7 @@ priv fn Studio.post(mut s: Studio, action: Action) -> bool {
     let stroke = Stroke { actor: s.actor, id: s.next_id, action }
     s.next_id += 1
     if action is .Draw(_) { s.board.pending.push(stroke) }
-    s.outgoing.push(.Write(stroke))
+    s.outgoing.push_back(.Write(stroke))
     true
 }
 
@@ -183,7 +183,7 @@ pub fn Studio.advance(mut s: Studio, now: u64) {
 }
 
 priv fn Studio.enter(mut s: Studio, room: str) {
-    s.outgoing.push(.Enter(room.clone()))
+    s.outgoing.push_back(.Enter(room.clone()))
     s.browse = false
     s.offline = ""
     s.switching = true
@@ -222,7 +222,7 @@ pub fn Studio.act(mut s: Studio, msg: Msg) {
         .Live => { s.board.live(); s.browse = false },
         .Branch => if s.can_branch() {
             let parent = Origin { room: s.room.clone(), position: s.board.position() }
-            s.outgoing.push(.Branch { parent: move parent, pixels: s.board.visible() })
+            s.outgoing.push_back(.Branch { parent: move parent, pixels: s.board.visible() })
             s.switching = true
             s.browse = false
         },
@@ -230,7 +230,7 @@ pub fn Studio.act(mut s: Studio, msg: Msg) {
             s.browse = !s.browse
             if s.browse {
                 s.listing = true
-                s.outgoing.push(.Browse)
+                s.outgoing.push_back(.Browse)
                 s.down = .None
             }
         },

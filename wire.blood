@@ -28,17 +28,15 @@ priv enum Packet {
 
 priv fn valid_room(name: str) -> bool {
     if name.is_empty() || name.len() > 32 { return false }
-    let i: u64 = 0
-    while i < name.len() {
+    for i in 0..name.len() {
         let c = name.byte(i)
-        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95) { return false }
-        i += 1
+        if !(c >= 'a' && c <= 'z' || std.text.is_ascii_digit(c) || c == '-' || c == '_') { return false }
     }
     true
 }
 
-priv fn header(kind: u8) -> std.bytes.Bytes {
-    let bytes = std.bytes.Bytes.new()
+priv fn header(kind: u8, capacity: u64) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(capacity)
     bytes.push_str("AI")
     bytes.push_byte(1)
     bytes.push_byte(kind)
@@ -51,7 +49,8 @@ pub fn Stroke.encode(e: Stroke) -> Vec<u8> {
         .Draw(.Clear) => 2,
         .Hover { .. } => 3,
     }
-    let b = header(kind)
+    // The largest stroke is a paint operation with six bytes after the IDs.
+    let b = header(kind, 26)
     b.push_u64_be(e.actor)
     b.push_u64_be(e.id)
     match e.action {
@@ -74,22 +73,12 @@ pub fn Stroke.encode(e: Stroke) -> Vec<u8> {
 }
 
 priv fn snapshot(parent: Origin, pixels: [u8]) -> Vec<u8> {
-    let b = header(4)
+    let b = header(4, 13 + parent.room.len() + pixels.len)
     b.push_u64_be(parent.position)
     b.push_byte(parent.room.len().to_u8())
     b.push_str(parent.room)
     b.push_bytes(pixels)
     std.bytes.Bytes.into_vec(move b)
-}
-
-priv fn number(bytes: [u8], offset: u64) -> u64 {
-    let n: u64 = 0
-    let i = offset
-    while i < offset + 8 {
-        n = (n << 8) | bytes[i].to_u64()
-        i += 1
-    }
-    n
 }
 
 priv fn point(bytes: [u8], offset: u64) -> Option<Cell> {
@@ -102,7 +91,7 @@ priv fn point(bytes: [u8], offset: u64) -> Option<Cell> {
 // Validate the entire body before it reaches the renderer. Other clients may
 // share a stream, including clients using a newer codec.
 priv fn decode(b: [u8]) -> Option<Packet> {
-    if b.len() < 4 || b[0] != 65 || b[1] != 73 || b[2] != 1 { return .None }
+    if b.len() < 4 || b[0] != 'A' || b[1] != 'I' || b[2] != 1 { return .None }
     if b[3] == 4 {
         if b.len() < 13 { return .None }
         let start = 13 + b[12].to_u64()
@@ -111,12 +100,12 @@ priv fn decode(b: [u8]) -> Option<Packet> {
         if !valid_room(room) { return .None }
         let pixels = b[start..b.len()]
         for ink in pixels { if ink.to_u64() >= INKS { return .None } }
-        let parent = Origin { room: move room, position: number(b, 4) }
+        let parent = Origin { room: move room, position: std.bytes.load_u64_be(b, 4) }
         return .Some(.Snapshot { parent: move parent, pixels: pixels.to_vec() })
     }
     if b.len() < 20 { return .None }
-    let actor = number(b, 4)
-    let id = number(b, 12)
+    let actor = std.bytes.load_u64_be(b, 4)
+    let id = std.bytes.load_u64_be(b, 12)
     let action: Action = match b[3] {
         1 => {
             if b.len() != 26 || b[24].to_u64() >= INKS || b[25] > 2 { return .None }
@@ -138,18 +127,17 @@ priv fn decode(b: [u8]) -> Option<Packet> {
     .Some(.Event(Stroke { actor, id, action }))
 }
 
+@budget(max_heap_allocs: 1, max_buffer_copies: 0)
+priv fn encode_stroke(stroke: Stroke) -> Vec<u8> { stroke.encode() }
+
 test "wire round trips strokes and rejects invalid coordinates and versions" {
     let line = Line { a: .{ x: 111, y: 63 }, b: .{ x: 0, y: 0 }, radius: 2, ink: 7 }
     let actions: Vec<Action> = [.Draw(.Paint(line)), .Hover { cell: line.a, ink: 3 }, .Draw(.Clear)]
     for action in actions {
-        let e = Stroke { action, actor: 18446744073709551615, id: 54321 }
-        let b = e.encode()
+        let e = Stroke { action, actor: std.u64.MAX, id: 54321 }
+        let b = encode_stroke(e)
         assert decode(b) is .Some(.Event(other)) && e == other
-        let n: u64 = 0
-        while n < b.len() {
-            assert decode(b[0..n]).is_none()
-            n += 1
-        }
+        for n in 0..b.len() { assert decode(b[..n]).is_none() }
         if b.len() > 20 { b[20] = 112; assert decode(b).is_none() }
         b[2] = 2
         assert decode(b).is_none()

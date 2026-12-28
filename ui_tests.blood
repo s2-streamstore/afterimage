@@ -62,7 +62,7 @@ priv fn fork_with_controls(config: Options, b: Board) -> Job
     check(s.board.count + 1 == b.count && s.board.mode is .Paused, "left arrow did not step back")?
     click(mut r, mut s, 600, 32)
     check(s.switching && s.outgoing.len() == 1, "branch button did not queue a branch")?
-    s.outgoing[0].clone()
+    s.outgoing.pop_front() ?? fail s2.errors.validation("branch", "missing branch command")
 }
 
 test "native canvas, ink tray, transport and room picker respond to pointer input" {
@@ -104,7 +104,7 @@ test "native canvas, ink tray, transport and room picker respond to pointer inpu
         r.invalidate_all()
         assert r.next(mut s, shell, draw, on)
         click(mut r, mut s, 360, 218)
-        assert s.switching && s.outgoing[s.outgoing.len() - 1] is .Enter("other")
+        assert s.switching && s.outgoing.back() is .Some(.Enter("other"))
     }
 }
 
@@ -197,7 +197,7 @@ test "a full queue preserves the last painted cell until drawing can resume" {
     assert s.outgoing.len() == 512 && s.busy()
     s.act(.Pointer { phase: .Drag, cell: .{ x: 6, y: 0 }, erase: false })
     assert s.board.pending.len() == 1
-    s.outgoing.drop_front(2)
+    for _ in 0..2 { let _ = s.outgoing.pop_front() }
     assert !s.busy()
     s.act(.Pointer { phase: .Up, cell: .{ x: 9, y: 0 }, erase: false })
     assert s.down.is_none() && s.board.pending.len() == 2

@@ -53,19 +53,27 @@ priv fn pump(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Chann
         s.notice(move notice)
         i += 1
     }
-    let sent: u64 = 0
-    while sent < s.outgoing.len() && jobs.try_send(s.outgoing[sent].clone()).is_ok() { sent += 1 }
-    if sent > 0 { s.outgoing.drop_front(sent) }
+    while s.outgoing.pop_front() is .Some(job) {
+        // A full queue gives the job back, including any branch snapshot.
+        // Put it ahead of later commands for the next tick.
+        match move jobs.try_send(move job) {
+            .Ok(()) => (),
+            .Err(.Full { item }) | .Err(.Closed { item }) => {
+                s.outgoing.push_front(move item)
+                break
+            },
+        }
+    }
     if s.switching && jobs.is_closed() { s.notice(.Offline("Restart the app to reconnect")) }
 }
 
 // The network task can block sending notices while the UI queue is full.
 // Release that pressure first, then hand off the remaining jobs in order.
-priv fn finish_jobs(s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) -> bool {
+priv fn finish_jobs(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) -> bool {
     notices.close()
     defer jobs.close()
-    for job in s.outgoing {
-        if jobs.send(job.clone()).is_err() { return false }
+    while s.outgoing.pop_front() is .Some(job) {
+        if jobs.send(move job).is_err() { return false }
     }
     true
 }
@@ -105,7 +113,7 @@ pub fn main() -> u8 {
         let token = if config.cloud { std.sys.Env.var("S2_ACCESS_TOKEN") ?? "" } else { "" }
         if config.cloud && token.is_empty() { std.sys.Stdio.eprintln("Set S2_ACCESS_TOKEN for cloud mode."); return 2 }
         let random = std.sys.Random.bytes(8) ?? return 1
-        let id = number(random, 0)
+        let id = std.bytes.load_u64_be(random, 0)
         let actor = if config.cloud { id } else { (id & 0xfffffffffffffff8) | (config.seat - 1) }
         let s = Studio.new(config, std.num.max(8u64, actor))
         let screenshot = std.sys.Env.var("AFTERIMAGE_SCREENSHOT") ?? ""
@@ -118,7 +126,7 @@ pub fn main() -> u8 {
         scope {
             let network = fork { worker(token, config, jobs, notices, caller) }
             let status = desktop(mut s, jobs, notices, screenshot)
-            let sent = finish_jobs(s, jobs, notices)
+            let sent = finish_jobs(mut s, jobs, notices)
             let drained = std.tasks.Task.join_ok(move network)
             if !sent || !drained {
                 std.sys.Stdio.eprintln("Closed before all strokes finished syncing. Reopen the room to check what was saved.")

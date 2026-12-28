@@ -95,6 +95,7 @@ priv fn Board.pointer(mut b: Board, actor: u64, cell: Cell, ink: u8, now: u64) {
 
 pub fn Board.ingest(mut b: Board, batch: s2.proto.ReadBatch, actor: u64, now: u64) {
     if batch.tail is .Some(tail) { b.tail = std.num.max(b.tail, tail.seq_num) }
+    let confirmed: u64 = 0
     for record in batch.records {
         let pos = record.position
         b.next = pos.seq_num + 1
@@ -111,7 +112,7 @@ pub fn Board.ingest(mut b: Board, batch: s2.proto.ReadBatch, actor: u64, now: u6
                 if event.actor == actor {
                     // The echo is authoritative. Replay pending marks on top of
                     // the sequenced image until each local mark comes back.
-                    while !b.pending.is_empty() && b.pending[0].id <= event.id { b.pending.drop_front(1) }
+                    while confirmed < b.pending.len() && b.pending[confirmed].id <= event.id { confirmed += 1 }
                 }
                 let remote = event.actor != actor && event.actor != 0 && pos.seq_num >= b.initial_tail
                 match event.action {
@@ -125,6 +126,7 @@ pub fn Board.ingest(mut b: Board, batch: s2.proto.ReadBatch, actor: u64, now: u6
             .None => b.ignored += 1,
         }
     }
+    if confirmed > 0 { b.pending.drop_front(confirmed) }
     if b.mode is .Live { b.live() }
 }
 
@@ -164,4 +166,18 @@ test "optimistic local marks reconcile against S2 order and do not enter a branc
     assert b.visible()[0] == 7 && b.pending.is_empty()
     b.live()
     assert b.visible()[0] == 2
+}
+
+test "a mixed batch retires only the echoed prefix of local marks" {
+    let b = Board.new()
+    for id in 1..=3 {
+        b.pending.push(.{ actor: 1, id, action: .Draw(sample_line(0, id.to_u8())) })
+    }
+    b.ingest(.{ records: [
+        sample_event(1, 1, 0, b.pending[0].action),
+        sample_event(2, 99, 1, .Draw(sample_line(0, 7))),
+        sample_event(1, 2, 2, b.pending[1].action),
+    ], tail: .None }, 1, 50)
+    assert b.pending.len() == 1 && b.pending[0].id == 3
+    assert b.history.pixels[0] == 2 && b.visible()[0] == 3
 }
