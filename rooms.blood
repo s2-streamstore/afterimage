@@ -43,7 +43,7 @@ priv fn local_basin(client: s2.S2Client, name: str)
     needs { http.Client, std.sys.Clock, std.sys.Random } fails { s2.errors.S2Error }
 {
     let result = try client.create_basin(s2.types.CreateBasinRequest { basin: name.clone() })
-    if result is .Err(error) { if !exists(error) { fail error.clone() } }
+    if move result is .Err(error) && !exists(error) { fail error }
 }
 
 priv fn new_stream(basin: s2.S2Basin, room: str)
@@ -63,9 +63,9 @@ priv fn seed_room(stream: s2.S2Stream)
     }
     let batch = s2.records.AppendBatch.new(move records, .Some(0))?
     let result = try stream.append(batch)
-    if result is .Err(error) {
+    if move result is .Err(error) {
         // A second window may have populated the room in the meantime.
-        if !(error is .SeqNumMismatchError { .. }) { fail error.clone() }
+        if !(error is .SeqNumMismatchError) { fail error }
     }
 }
 
@@ -78,11 +78,11 @@ priv fn join_room(basin: s2.S2Basin, room: str, seed: bool) -> (s2.S2Stream, u64
     // Reading a shared room only requires data-plane access. Provision on
     // the explicit not-found response, never overwrite an existing config.
     let checked = try stream.check_tail()
-    let tail = match checked {
+    let tail = match move checked {
         .Ok(position) => position.seq_num,
         .Err(error) => {
             if !(error.server_error() is .Some(server) && server.status == 404 && server.code == .Some("stream_not_found")) {
-                fail error.clone()
+                fail error
             }
             new_stream(basin, room) catch { e => if !exists(e) { fail e } }
             stream.check_tail()?.seq_num

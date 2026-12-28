@@ -196,7 +196,7 @@ test "closing with both queues full drains every visible mark to Lite" {
             let caller = std.perf.thread_id()
             scope {
                 let network = fork { worker("", config, jobs, notices, caller) }
-                let sent = finish_jobs(s, jobs, notices)
+                let sent = finish_jobs(mut s, jobs, notices)
                 let drained = std.tasks.Task.join_ok(move network)
                 assert sent && drained
             }
@@ -208,6 +208,32 @@ test "closing with both queues full drains every visible mark to Lite" {
     }
 }
 
+@budget(max_buffer_copies: 0)
+priv fn pump_jobs(mut s: Studio, jobs: std.sync.Channel<Job>, notices: std.sync.Channel<Notice>) {
+    pump(mut s, jobs, notices)
+}
+
+test "a full queue returns the branch snapshot ahead of later commands without copying it" {
+    let s = Studio.new(.{ basin: "local", room: "main", seat: 1, cloud: false, seed: false, port: 8707 }, 8)
+    s.notice(.Joined { room: "main", tail: 0 })
+    let jobs = std.sync.Channel.new<Job>(1)
+    let notices = std.sync.Channel.new<Notice>(1)
+    defer std.sync.Channel.release(move jobs)
+    defer std.sync.Channel.release(move notices)
+    let pixels = blank()
+    pixels[CELLS - 1] = 5
+    s.outgoing.push_back(.Branch { parent: .{ room: "main", position: 42 }, pixels: move pixels })
+    s.outgoing.push_back(.Enter("later"))
+    assert jobs.try_send(.Browse).is_ok()
+    for _ in 0..3 { pump_jobs(mut s, jobs, notices) }
+    assert s.outgoing.len() == 2 && jobs.try_recv() is .Ok(.Browse)
+    pump_jobs(mut s, jobs, notices)
+    let .Ok(.Branch { parent, pixels: restored }) = jobs.try_recv() else { fail std.NotFound {} }
+    assert parent.room == "main" && parent.position == 42 && restored[CELLS - 1] == 5
+    pump_jobs(mut s, jobs, notices)
+    assert jobs.try_recv() is .Ok(.Enter("later")) && s.outgoing.is_empty()
+}
+
 test "a stopped worker cannot silently accept the last queued stroke" {
     let s = Studio.new(Options { basin: "local", room: "main", seat: 1, cloud: false, seed: false, port: 8707 }, 8)
     s.notice(.Joined { room: "main", tail: 0 })
@@ -217,5 +243,5 @@ test "a stopped worker cannot silently accept the last queued stroke" {
     defer std.sync.Channel.release(move jobs)
     defer std.sync.Channel.release(move notices)
     jobs.close()
-    assert !finish_jobs(s, jobs, notices) && notices.is_closed()
+    assert !finish_jobs(mut s, jobs, notices) && notices.is_closed()
 }

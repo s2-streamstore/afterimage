@@ -1,7 +1,7 @@
 Package {
     name: "afterimage"
     entry: "afterimage.main"
-    toolchain: "0.0.19"
+    toolchain: "0.0.26"
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.app", source: .Blood, allow_ffi: true }
@@ -10,7 +10,7 @@ Package {
             name: "s2"
             source: .Git {
                 url: "https://github.com/s2-streamstore/s2-sdk-blood.git"
-                tag: "v0.3.0"
+                tag: "v0.4.0"
                 path: "sdk"
             }
             caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler]

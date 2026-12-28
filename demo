@@ -81,7 +81,7 @@ else
 fi
 cd "$(dirname "$0")"
 export PATH="$HOME/.blood/bin:$PATH"
-command -v blood >/dev/null || die "Blood 0.0.19 is not installed (see README.md)"
+command -v blood >/dev/null || die "Blood 0.0.26 is not installed (see README.md)"
 if [[ $mode == local ]]; then
     command -v s2 >/dev/null || die "S2 CLI is not installed (see README.md)"
 fi
@@ -171,15 +171,20 @@ if [[ $action == test ]]; then
         AFTERIMAGE_TEST_PHASE=record blood test --show-output
         # Keep a native window open while the server is offline. Wait for
         # the read session to fail before bringing the same data back.
-        AFTERIMAGE_TEST_RESTART=$scratch blood test -k 'reconnects after' --show-output &
+        mkfifo "$scratch/restarted"
+        AFTERIMAGE_TEST_RESTART=$scratch blood test -k 'reconnects after' --timeout 60 --show-output &
         first=$!
         await_window connected
         stop_lite
         await_window disconnected
         start_lite
-        mkdir "$scratch/restarted"
+        # Keep the launcher able to reap the test if it exits before reading.
+        printf ready > "$scratch/restarted" &
+        second=$!
         wait "$first"
         first=
+        wait "$second"
+        second=
         AFTERIMAGE_TEST_PHASE=recover blood test -k 'two independent clients' --show-output
     else
         # A joined server belongs to its caller. Leave it running.
